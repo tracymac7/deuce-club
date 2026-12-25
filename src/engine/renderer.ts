@@ -20,17 +20,24 @@ interface Snowflake {
 
 export class CourtRenderer {
   private rasterizer = new AthleteRasterizer();
-  private harborImg: HTMLImageElement | null = null;
   private snowflakes: Snowflake[] = [];
-  private ferryPos = 0.16;
+  private crowdSeeds: Array<{ u: number; row: number; colIdx: number; flashPhase: number }> = [];
 
   constructor() {
-    // Load original generated harbor panoramic backdrop
-    const img = new Image();
-    img.src = './assets/skyline-harbor.jpg';
-    img.onload = () => {
-      this.harborImg = img;
+    // Pre-generate deterministic stadium spectator dots (zero flicker, zero per-frame GC)
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0xffffffff;
     };
+    for (let i = 0; i < 240; i++) {
+      this.crowdSeeds.push({
+        u: rand(),
+        row: Math.floor(rand() * 5),
+        colIdx: Math.floor(rand() * 6),
+        flashPhase: rand() * 40,
+      });
+    }
 
     // Pre-generate multi-depth snow particles for Winter Snow Night mode
     for (let i = 0; i < 85; i++) {
@@ -53,11 +60,9 @@ export class CourtRenderer {
     dt: number,
     isPro = false
   ): void {
-    this.ferryPos = (this.ferryPos + dt * 0.011) % 1.2;
-
     if (state.scene === 'menu') {
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = '#091413';
+      ctx.fillStyle = '#15090c';
       ctx.fillRect(0, 0, w, h);
       return;
     }
@@ -117,7 +122,7 @@ export class CourtRenderer {
     const farBase = project(state.opponentX, 0.0, 0);
     const cmUnit = nearHalfW / 378;
     const oppScale = cmUnit * farBase.k;
-    const isSunny = state.surfaceId !== 0 && !state.holiday;
+    const isSunny = surface.skyTheme !== 'uso' && !state.holiday;
 
     // Continuous serve & pre-contact timeline for far opponent
     const tossDur = state.tutorialActive ? 1.28 : 0.92;
@@ -271,112 +276,625 @@ export class CourtRenderer {
     holiday: boolean,
     clock: number
   ): void {
-    if (surface.skyTheme === 'harbor' && this.harborImg) {
-      // Draw generated waterfront panorama cropped smoothly into top sky strip
-      const img = this.harborImg;
-      const srcH = img.height * 0.78;
-      const aspect = img.width / srcH;
-      const drawW = Math.max(w, horizonY * aspect);
-      const drawX = (w - drawW) * 0.5;
-      ctx.drawImage(img, 0, img.height * 0.08, img.width, srcH, drawX, 0, drawW, horizonY);
-
-      if (holiday) {
-        // Transform waterfront into magical indigo-crimson Christmas Snow Night!
-        const nightGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
-        nightGrad.addColorStop(0, 'rgba(11, 20, 58, 0.72)');
-        nightGrad.addColorStop(0.55, 'rgba(20, 32, 74, 0.54)');
-        nightGrad.addColorStop(1, 'rgba(12, 22, 46, 0.62)');
-        ctx.fillStyle = nightGrad;
-        ctx.fillRect(0, 0, w, horizonY);
-
-        // Festive hanging warm-gold string lights draped along sky top
-        this.drawFestiveLights(ctx, w, horizonY, clock);
-      }
-
-      // Subtle animated water shimmer & passing river ferry
-      const riverY = horizonY * 0.76;
-      const ferryX = (this.ferryPos - 0.1) * w;
-      ctx.fillStyle = holiday ? 'rgba(255, 222, 145, 0.85)' : 'rgba(246, 248, 250, 0.75)';
-      ctx.fillRect(ferryX, riverY, 22, 5);
-      ctx.fillStyle = holiday ? 'rgba(255, 190, 90, 0.4)' : 'rgba(255, 235, 185, 0.25)';
-      ctx.fillRect(ferryX - 18, riverY + 6, 48, 2);
-
-      // Gentle twilight water sparkles
-      for (let i = 0; i < 16; i++) {
-        const sx = ((i * 97 + Math.sin(clock + i) * 14) % w + w) % w;
-        const sy = horizonY * (0.64 + (i % 5) * 0.065);
-        const alpha = 0.15 + 0.22 * Math.sin(clock * 2.8 + i * 1.9);
-        ctx.fillStyle = holiday
-          ? `rgba(255, 210, 128, ${alpha})`
-          : `rgba(255, 242, 202, ${alpha})`;
-        ctx.fillRect(sx, sy, 12 + (i % 3) * 8, 1.5);
-      }
-      return;
-    }
-
-    // Rich procedural sky + architectural arena silhouettes for Stadium / Clay / Grass venues
-    const grad = ctx.createLinearGradient(0, 0, 0, horizonY);
-    if (surface.skyTheme === 'clay') {
-      grad.addColorStop(0, '#2a5a8e');
-      grad.addColorStop(0.58, '#8ab0cb');
-      grad.addColorStop(1, '#f0c596');
-    } else if (surface.skyTheme === 'grass') {
-      grad.addColorStop(0, '#285e75');
-      grad.addColorStop(0.65, '#7cb2b6');
-      grad.addColorStop(1, '#d8e8dc');
+    if (surface.skyTheme === 'ao') {
+      this.drawAustralianOpenArena(ctx, w, horizonY, clock);
+    } else if (surface.skyTheme === 'rg') {
+      this.drawRolandGarrosArena(ctx, w, horizonY, clock);
+    } else if (surface.skyTheme === 'wim') {
+      this.drawWimbledonArena(ctx, w, horizonY, clock);
     } else {
-      grad.addColorStop(0, '#0a1f3d');
-      grad.addColorStop(0.6, '#1a4270');
-      grad.addColorStop(1, '#396f9d');
+      this.drawUSOpenArena(ctx, w, horizonY, holiday, clock);
     }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, horizonY);
 
-    // Distant tiered stadium stands silhouette
-    ctx.fillStyle =
-      surface.skyTheme === 'clay'
-        ? '#5b392e'
-        : surface.skyTheme === 'grass'
-          ? '#1e4234'
-          : '#112942';
+    if (holiday) {
+      // Magical festive Christmas night veil & hanging warm-gold string lights
+      if (surface.skyTheme !== 'uso') {
+        const nightVeil = ctx.createLinearGradient(0, 0, 0, horizonY);
+        nightVeil.addColorStop(0, 'rgba(11, 18, 48, 0.56)');
+        nightVeil.addColorStop(1, 'rgba(16, 20, 44, 0.44)');
+        ctx.fillStyle = nightVeil;
+        ctx.fillRect(0, 0, w, horizonY);
+      }
+      this.drawFestiveLights(ctx, w, horizonY, clock);
+    }
+  }
+
+  /** 1. Australian Open — Melbourne Park · Rod Laver Arena */
+  private drawAustralianOpenArena(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    hY: number,
+    clock: number
+  ): void {
+    // Luminous Australian summer azure sky
+    const sky = ctx.createLinearGradient(0, 0, 0, hY);
+    sky.addColorStop(0, '#1360be');
+    sky.addColorStop(0.55, '#4da3e8');
+    sky.addColorStop(1, '#cbe8ff');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, hY);
+
+    // Warm Melbourne summer sun glow (upper right)
+    const sunX = w * 0.78;
+    const sunY = hY * 0.24;
+    const sunGlow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, hY * 0.58);
+    sunGlow.addColorStop(0, 'rgba(255, 252, 232, 0.85)');
+    sunGlow.addColorStop(0.35, 'rgba(255, 240, 188, 0.26)');
+    sunGlow.addColorStop(1, 'rgba(255, 240, 188, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(0, 0, w, hY);
+
+    // Distant Melbourne CBD skyline peeking cleanly between scoreboard & roof (Eureka Tower at x=0.25!)
+    ctx.fillStyle = 'rgba(24, 68, 126, 0.44)';
+    const towers: Array<[number, number, number]> = [
+      [0.20, 0.028, 0.44],
+      [0.232, 0.022, 0.56],
+      [0.258, 0.020, 0.76], // Eureka Tower slender peak
+      [0.284, 0.032, 0.48],
+      [0.322, 0.026, 0.36],
+      [0.72, 0.028, 0.42],
+      [0.755, 0.036, 0.50],
+      [0.798, 0.026, 0.38],
+    ];
+    for (const [fx, fw, fh] of towers) {
+      const tx = w * fx;
+      const tw = Math.max(12, w * fw);
+      const th = hY * fh;
+      ctx.fillRect(tx, hY - th, tw, th);
+    }
+    // Eureka Tower golden upper crown
+    ctx.fillStyle = 'rgba(248, 206, 98, 0.78)';
+    ctx.fillRect(w * 0.258, hY * 0.24, Math.max(12, w * 0.020), 6);
+
+    // Rod Laver Arena outer navy-blue stadium bowl
+    ctx.fillStyle = '#0c2c54';
     ctx.beginPath();
-    ctx.moveTo(0, horizonY);
-    ctx.lineTo(0, horizonY * 0.52);
-    ctx.quadraticCurveTo(w * 0.5, horizonY * 0.38, w, horizonY * 0.52);
-    ctx.lineTo(w, horizonY);
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.48);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.36, w, hY * 0.48);
+    ctx.lineTo(w, hY);
     ctx.closePath();
     ctx.fill();
 
-    // Subtle stadium tier rows
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1;
-    for (let r = 0; r < 5; r++) {
-      const y = horizonY * (0.58 + r * 0.085);
+    // Mid-bowl Melbourne blue seating tier
+    ctx.fillStyle = '#144478';
+    ctx.beginPath();
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.62);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.52, w, hY * 0.62);
+    ctx.lineTo(w, hY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunlit summer crowd dots
+    this.drawCrowdDots(
+      ctx,
+      w,
+      hY * 0.54,
+      hY * 0.94,
+      ['#f7fbff', '#62c4ff', '#ffd65c', '#e64b5f', '#2265b8', '#d7e8f7'],
+      false,
+      clock
+    );
+
+    // Iconic white LED mid-tier fascia ribbon
+    ctx.strokeStyle = 'rgba(66, 184, 255, 0.72)';
+    ctx.lineWidth = Math.max(2, hY * 0.024);
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.64);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.54, w, hY * 0.64);
+    ctx.stroke();
+
+    // Iconic Rod Laver Arena faceted silver-white retractable roof steel trusses (open center!)
+    ctx.fillStyle = '#dce9f5';
+    ctx.strokeStyle = '#97b4cf';
+    ctx.lineWidth = 1.4;
+    // Left roof wing
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.16);
+    ctx.lineTo(w * 0.34, hY * 0.25);
+    ctx.lineTo(w * 0.30, hY * 0.42);
+    ctx.lineTo(0, hY * 0.46);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Right roof wing
+    ctx.beginPath();
+    ctx.moveTo(w, hY * 0.16);
+    ctx.lineTo(w * 0.66, hY * 0.25);
+    ctx.lineTo(w * 0.70, hY * 0.42);
+    ctx.lineTo(w, hY * 0.46);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Diagonal truss struts across both roof wings
+    ctx.strokeStyle = 'rgba(42, 78, 118, 0.42)';
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < 6; i++) {
+      const lx0 = (w * 0.32 * i) / 6;
+      const lx1 = (w * 0.32 * (i + 1)) / 6;
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
+      ctx.moveTo(lx0, hY * 0.20);
+      ctx.lineTo(lx1, hY * 0.42);
+      ctx.stroke();
+
+      const rx0 = w - lx0;
+      const rx1 = w - lx1;
+      ctx.beginPath();
+      ctx.moveTo(rx0, hY * 0.20);
+      ctx.lineTo(rx1, hY * 0.42);
       ctx.stroke();
     }
 
-    // Stadium floodlight towers
-    for (const fx of [0.16, 0.84]) {
-      const tx = w * fx;
-      ctx.strokeStyle = 'rgba(210, 230, 245, 0.35)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(tx, horizonY);
-      ctx.lineTo(tx, horizonY * 0.2);
-      ctx.stroke();
+    // Floodlight pods along roof edge
+    for (const fx of [0.29, 0.71]) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(w * fx - 12, hY * 0.34, 24, 6);
+    }
+  }
 
-      const glow = ctx.createRadialGradient(tx, horizonY * 0.2, 2, tx, horizonY * 0.2, 34);
-      glow.addColorStop(0, 'rgba(255, 250, 224, 0.92)');
-      glow.addColorStop(0.4, 'rgba(255, 240, 195, 0.28)');
-      glow.addColorStop(1, 'rgba(255, 240, 195, 0)');
-      ctx.fillStyle = glow;
+  /** 2. Roland-Garros — Paris · Court Philippe-Chatrier */
+  private drawRolandGarrosArena(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    hY: number,
+    clock: number
+  ): void {
+    // Warm Parisian May-June sky
+    const sky = ctx.createLinearGradient(0, 0, 0, hY);
+    sky.addColorStop(0, '#2a6aa6');
+    sky.addColorStop(0.55, '#86bad9');
+    sky.addColorStop(1, '#f3dbc0');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, hY);
+
+    // Soft Parisian fair-weather clouds
+    this.drawCloud(ctx, w * 0.24, hY * 0.24, w * 0.09, hY * 0.11, 0.45);
+    this.drawCloud(ctx, w * 0.62, hY * 0.19, w * 0.11, hY * 0.10, 0.38);
+
+    // Subtle iconic Eiffel Tower silhouette rising cleanly in open Parisian sky (x=0.77)
+    const efX = w * 0.77;
+    const efTop = hY * 0.04;
+    const efBase = hY * 0.52;
+    ctx.save();
+    ctx.fillStyle = 'rgba(66, 86, 110, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(efX, efTop);
+    ctx.quadraticCurveTo(efX - 2, (efTop + efBase) * 0.55, efX - 18, efBase);
+    ctx.lineTo(efX - 9, efBase);
+    ctx.quadraticCurveTo(efX, efBase - 14, efX + 9, efBase);
+    ctx.lineTo(efX + 18, efBase);
+    ctx.quadraticCurveTo(efX + 2, (efTop + efBase) * 0.55, efX, efTop);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(efX - 10, efTop + (efBase - efTop) * 0.66, 20, 2.5);
+    ctx.fillRect(efX - 5.5, efTop + (efBase - efTop) * 0.42, 11, 2);
+    ctx.restore();
+
+    // Bois de Boulogne lush green treetops on far left behind stadium
+    ctx.fillStyle = '#255a3b';
+    for (let i = 0; i < 6; i++) {
       ctx.beginPath();
-      ctx.arc(tx, horizonY * 0.2, 34, 0, Math.PI * 2);
+      ctx.arc(w * (0.03 + i * 0.042), hY * 0.56, hY * (0.14 + (i % 2) * 0.05), 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Court Philippe-Chatrier iconic warm Parisian cream-limestone louvered upper facade
+    const facade = ctx.createLinearGradient(0, hY * 0.34, 0, hY * 0.64);
+    facade.addColorStop(0, '#f3efe6');
+    facade.addColorStop(1, '#d9d0be');
+    ctx.fillStyle = facade;
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.66);
+    ctx.lineTo(0, hY * 0.42);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.30, w, hY * 0.42);
+    ctx.lineTo(w, hY * 0.66);
+    ctx.closePath();
+    ctx.fill();
+
+    // Signature horizontal white architectural louvers on Chatrier facade
+    ctx.strokeStyle = 'rgba(130, 120, 104, 0.32)';
+    ctx.lineWidth = 1;
+    for (let r = 0; r < 5; r++) {
+      const ly = hY * (0.40 + r * 0.045);
+      ctx.beginPath();
+      ctx.moveTo(0, ly + 8);
+      ctx.quadraticCurveTo(w * 0.5, ly - 10, w, ly + 8);
+      ctx.stroke();
+    }
+
+    // Iconic 11-wing white retractable roof edges flanking left & right
+    ctx.fillStyle = '#fbf9f4';
+    ctx.strokeStyle = 'rgba(110, 118, 126, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.24);
+    ctx.lineTo(w * 0.26, hY * 0.31);
+    ctx.lineTo(w * 0.23, hY * 0.40);
+    ctx.lineTo(0, hY * 0.39);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(w, hY * 0.24);
+    ctx.lineTo(w * 0.74, hY * 0.31);
+    ctx.lineTo(w * 0.77, hY * 0.40);
+    ctx.lineTo(w, hY * 0.39);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Lower Roland-Garros Forest Green spectator bowl
+    ctx.fillStyle = '#164b35';
+    ctx.beginPath();
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.58);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.49, w, hY * 0.58);
+    ctx.lineTo(w, hY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Terracotta VIP / media ribbon
+    ctx.strokeStyle = 'rgba(214, 110, 62, 0.78)';
+    ctx.lineWidth = Math.max(2, hY * 0.025);
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.62);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.53, w, hY * 0.62);
+    ctx.stroke();
+
+    // Parisian sunlit spectator crowd (straw hats, ivory, navy, ochre)
+    this.drawCrowdDots(
+      ctx,
+      w,
+      hY * 0.58,
+      hY * 0.94,
+      ['#f9f3e3', '#e5c687', '#d87643', '#234264', '#f2e4ce', '#c9532b'],
+      false,
+      clock
+    );
+  }
+
+  /** 3. Wimbledon — London · All England Club Centre Court */
+  private drawWimbledonArena(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    hY: number,
+    clock: number
+  ): void {
+    // Classic English summer sky
+    const sky = ctx.createLinearGradient(0, 0, 0, hY);
+    sky.addColorStop(0, '#366c93');
+    sky.addColorStop(0.58, '#87bace');
+    sky.addColorStop(1, '#e1ede5');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, hY);
+
+    // Soft billowing London summer clouds
+    this.drawCloud(ctx, w * 0.32, hY * 0.22, w * 0.12, hY * 0.12, 0.55);
+    this.drawCloud(ctx, w * 0.72, hY * 0.26, w * 0.10, hY * 0.10, 0.5);
+
+    // Iconic Wimbledon Centre Court translucent white arched retractable roof canopy
+    const roof = ctx.createLinearGradient(0, hY * 0.12, 0, hY * 0.48);
+    roof.addColorStop(0, 'rgba(246, 250, 252, 0.92)');
+    roof.addColorStop(1, 'rgba(210, 224, 226, 0.85)');
+    ctx.fillStyle = roof;
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.44);
+    ctx.lineTo(0, hY * 0.18);
+    ctx.quadraticCurveTo(w * 0.20, hY * 0.10, w * 0.35, hY * 0.28);
+    ctx.lineTo(w * 0.32, hY * 0.46);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(w, hY * 0.44);
+    ctx.lineTo(w, hY * 0.18);
+    ctx.quadraticCurveTo(w * 0.80, hY * 0.10, w * 0.65, hY * 0.28);
+    ctx.lineTo(w * 0.68, hY * 0.46);
+    ctx.closePath();
+    ctx.fill();
+
+    // Roof steel arch ribs
+    ctx.strokeStyle = 'rgba(130, 152, 160, 0.55)';
+    ctx.lineWidth = 1.4;
+    for (const frac of [0.1, 0.2, 0.3, 0.7, 0.8, 0.9]) {
+      ctx.beginPath();
+      ctx.moveTo(w * frac, hY * 0.16);
+      ctx.lineTo(w * (frac < 0.5 ? frac + 0.03 : frac - 0.03), hY * 0.44);
+      ctx.stroke();
+    }
+
+    // All England Club dark racing-green tiered stands
+    ctx.fillStyle = '#0e3c25';
+    ctx.beginPath();
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.44);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.36, w, hY * 0.44);
+    ctx.lineTo(w, hY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Wimbledon spectator crowd (classic whites, cream, pastel & royal purple hats)
+    this.drawCrowdDots(
+      ctx,
+      w,
+      hY * 0.48,
+      hY * 0.90,
+      ['#fbfbf7', '#f0e7d5', '#7e48a6', '#e0c692', '#cde0d4', '#f8d7dc'],
+      false,
+      clock
+    );
+
+    // Famous Royal Box center balcony (warm oak trim, cream pillars & dark green canopy)
+    const rbW = Math.min(200, w * 0.28);
+    const rbX = w * 0.5 - rbW * 0.5;
+    const rbY = hY * 0.52;
+    const rbH = hY * 0.38;
+    ctx.fillStyle = '#11432a';
+    ctx.fillRect(rbX, rbY, rbW, rbH);
+    // Royal Box cream awning & timber columns flanking the clock
+    ctx.fillStyle = '#f0e7d4';
+    ctx.fillRect(rbX, rbY, rbW, 4);
+    ctx.fillStyle = 'rgba(240, 231, 212, 0.45)';
+    for (const colFrac of [0.16, 0.32, 0.68, 0.84]) {
+      ctx.fillRect(rbX + rbW * colFrac - 1.5, rbY + 4, 3, rbH - 6);
+    }
+    // Warm balcony rail
+    ctx.fillStyle = '#c9a658';
+    ctx.fillRect(rbX, rbY + rbH - 5, rbW, 3);
+    ctx.strokeStyle = '#d7b96b';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(rbX, rbY, rbW, rbH);
+    // Classic Wimbledon dark-green & gold clock right at center above wall
+    const clkR = Math.max(8, hY * 0.072);
+    ctx.fillStyle = '#0a2f1d';
+    ctx.strokeStyle = '#eccb70';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(w * 0.5, rbY + rbH * 0.5, clkR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Clock hands
+    ctx.strokeStyle = '#fff0b8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, rbY + rbH * 0.5);
+    ctx.lineTo(w * 0.5, rbY + rbH * 0.5 - clkR * 0.62);
+    ctx.moveTo(w * 0.5, rbY + rbH * 0.5);
+    ctx.lineTo(w * 0.5 + clkR * 0.48, rbY + rbH * 0.5 + clkR * 0.16);
+    ctx.stroke();
+
+    // Lush English ivy hedge accent strip along top of perimeter
+    ctx.fillStyle = '#1b5e35';
+    ctx.fillRect(0, hY - 6, w, 6);
+  }
+
+  /** 4. US Open — New York · Flushing Meadows · Arthur Ashe Stadium (Night Session) */
+  private drawUSOpenArena(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    hY: number,
+    holiday: boolean,
+    clock: number
+  ): void {
+    // Legendary Flushing Meadows night-session sky
+    const sky = ctx.createLinearGradient(0, 0, 0, hY);
+    if (holiday) {
+      sky.addColorStop(0, '#070e24');
+      sky.addColorStop(0.58, '#132046');
+      sky.addColorStop(1, '#261d40');
+    } else {
+      sky.addColorStop(0, '#08122b');
+      sky.addColorStop(0.55, '#172a57');
+      sky.addColorStop(1, '#3b2e5e');
+    }
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, hY);
+
+    // Distant illuminated Manhattan skyline peeking cleanly past top-left scoreboard (Empire State spire at x=0.25)
+    ctx.fillStyle = 'rgba(20, 32, 66, 0.88)';
+    const nyTowers: Array<[number, number, number]> = [
+      [0.20, 0.022, 0.52],
+      [0.228, 0.020, 0.66],
+      [0.252, 0.022, 0.80], // Empire State Building silhouette
+      [0.280, 0.024, 0.54],
+      [0.308, 0.020, 0.44],
+    ];
+    for (const [fx, fw, fh] of nyTowers) {
+      const tx = w * fx;
+      const tw = Math.max(10, w * fw);
+      const th = hY * fh;
+      ctx.fillRect(tx, hY - th, tw, th);
+    }
+    // Empire State illuminated spire
+    const esX = w * 0.252 + Math.max(10, w * 0.022) * 0.5;
+    ctx.strokeStyle = 'rgba(255, 224, 148, 0.82)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(esX, hY * 0.20);
+    ctx.lineTo(esX, hY * 0.05);
+    ctx.stroke();
+
+    // Subtle Unisphere steel globe landmark silhouette cleanly visible on right (Flushing Meadows, x=0.77!)
+    const uniX = w * 0.77;
+    const uniY = hY * 0.22;
+    const uniR = Math.max(11, hY * 0.12);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(182, 214, 250, 0.48)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(uniX, uniY, uniR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(uniX, uniY, uniR * 1.25, uniR * 0.34, -0.35, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(uniX, uniY, uniR * 0.45, uniR, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Arthur Ashe colossal 3-tier steep circular colosseum bowl
+    ctx.fillStyle = '#0f2142';
+    ctx.beginPath();
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.38);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.26, w, hY * 0.38);
+    ctx.lineTo(w, hY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#152e58';
+    ctx.beginPath();
+    ctx.moveTo(0, hY);
+    ctx.lineTo(0, hY * 0.58);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.47, w, hY * 0.58);
+    ctx.lineTo(w, hY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing electric-blue & championship-gold stadium LED ribbon boards
+    ctx.strokeStyle = holiday ? 'rgba(247, 203, 103, 0.78)' : 'rgba(56, 178, 255, 0.82)';
+    ctx.lineWidth = Math.max(2, hY * 0.022);
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.57);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.46, w, hY * 0.57);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(242, 193, 78, 0.72)';
+    ctx.lineWidth = Math.max(1.5, hY * 0.016);
+    ctx.beginPath();
+    ctx.moveTo(0, hY * 0.77);
+    ctx.quadraticCurveTo(w * 0.5, hY * 0.68, w, hY * 0.77);
+    ctx.stroke();
+
+    // Night-session crowd with occasional sparkling camera flashes!
+    this.drawCrowdDots(
+      ctx,
+      w,
+      hY * 0.44,
+      hY * 0.94,
+      ['#98b4d8', '#f2c14e', '#e8eef8', '#4ea0e8', '#c85064', '#6b85a8'],
+      true,
+      clock
+    );
+
+    // Iconic Arthur Ashe Stadium white geometric steel-truss retractable roof frame
+    ctx.strokeStyle = 'rgba(224, 236, 250, 0.82)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    // Left open roof truss beam
+    ctx.moveTo(0, hY * 0.14);
+    ctx.lineTo(w * 0.34, hY * 0.22);
+    ctx.moveTo(0, hY * 0.26);
+    ctx.lineTo(w * 0.32, hY * 0.31);
+    // Right open roof truss beam
+    ctx.moveTo(w, hY * 0.14);
+    ctx.lineTo(w * 0.66, hY * 0.22);
+    ctx.moveTo(w, hY * 0.26);
+    ctx.lineTo(w * 0.68, hY * 0.31);
+    ctx.stroke();
+
+    // Cross bracing inside Arthur Ashe roof frame
+    ctx.strokeStyle = 'rgba(205, 224, 246, 0.42)';
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < 6; i++) {
+      const x0 = (w * 0.32 * i) / 6;
+      const x1 = (w * 0.32 * (i + 1)) / 6;
+      ctx.beginPath();
+      ctx.moveTo(x0, hY * 0.16);
+      ctx.lineTo(x1, hY * 0.30);
+      ctx.moveTo(w - x0, hY * 0.16);
+      ctx.lineTo(w - x1, hY * 0.30);
+      ctx.stroke();
+    }
+
+    // 4 dazzling stadium floodlight arrays casting soft night glow
+    for (const fx of [0.16, 0.32, 0.68, 0.84]) {
+      const lx = w * fx;
+      const ly = hY * (fx === 0.32 || fx === 0.68 ? 0.27 : 0.21);
+      const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, hY * 0.26);
+      glow.addColorStop(0, 'rgba(255, 252, 236, 0.96)');
+      glow.addColorStop(0.35, 'rgba(210, 232, 255, 0.28)');
+      glow.addColorStop(1, 'rgba(210, 232, 255, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(lx, ly, hY * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private drawCloud(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    alpha: number
+  ): void {
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+    const puffs: Array<[number, number, number, number]> = [
+      [cx, cy, rx, ry],
+      [cx - rx * 0.52, cy + ry * 0.18, rx * 0.62, ry * 0.72],
+      [cx + rx * 0.54, cy + ry * 0.16, rx * 0.58, ry * 0.68],
+    ];
+    for (const [px, py, prx, pry] of puffs) {
+      ctx.beginPath();
+      ctx.ellipse(px, py, prx, pry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawCrowdDots(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    yTop: number,
+    yBot: number,
+    palette: string[],
+    isNight: boolean,
+    clock: number
+  ): void {
+    ctx.save();
+    // Subtle tiered seating row lines & vertical stadium aisle stairs for architectural depth
+    ctx.strokeStyle = isNight ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.12)';
+    ctx.lineWidth = 1;
+    for (let r = 0; r < 5; r++) {
+      const y = lerp(yTop, yBot, r / 5);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.quadraticCurveTo(w * 0.5, y - (yBot - yTop) * 0.22, w, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = isNight ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = 2;
+    for (const ax of [0.14, 0.32, 0.68, 0.86]) {
+      ctx.beginPath();
+      ctx.moveTo(w * ax, yTop - 4);
+      ctx.lineTo(w * (ax + (ax < 0.5 ? -0.02 : 0.02)), yBot + 4);
+      ctx.stroke();
+    }
+
+    for (const s of this.crowdSeeds) {
+      const x = s.u * w;
+      const archLift = Math.sin(s.u * Math.PI) * (yBot - yTop) * 0.22;
+      const y = lerp(yTop, yBot, (s.row + 0.5) / 5) - archLift;
+      ctx.fillStyle = palette[s.colIdx % palette.length];
+      ctx.globalAlpha = isNight ? 0.54 : 0.72;
+      ctx.fillRect(x, y, 3, 2.2);
+
+      // Subtle night-session camera flash sparkle in the Arthur Ashe stands
+      if (isNight && Math.sin(clock * 3.1 + s.flashPhase) > 0.992) {
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(x + 1.5, y + 1, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   private drawFestiveLights(
@@ -422,48 +940,62 @@ export class CourtRenderer {
   ): void {
     const h = bottomY - topY;
     const grad = ctx.createLinearGradient(0, topY, 0, bottomY);
-    if (holiday) {
-      grad.addColorStop(0, '#142636');
-      grad.addColorStop(1, '#0c1824');
-    } else {
-      grad.addColorStop(0, '#173436');
-      grad.addColorStop(1, '#0f2426');
-    }
+    grad.addColorStop(0, surface.wallColors[0]);
+    grad.addColorStop(1, surface.wallColors[1]);
     ctx.fillStyle = grad;
     ctx.fillRect(0, topY, w, h);
 
-    // Top metallic rail trim
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.fillRect(0, topY, w, 2);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    // Signature Grand Slam top trim ribbon (Royal Purple for Wimbledon, Cyan for AO, Terracotta for RG, Gold for US Open)
+    const trimH = surface.skyTheme === 'wim' ? Math.max(4, h * 0.14) : 2.5;
+    ctx.fillStyle = surface.wallTrim;
+    ctx.fillRect(0, topY, w, trimH);
+    if (surface.skyTheme === 'wim') {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillRect(0, topY + trimH, w, 1.5);
+    }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     ctx.fillRect(0, bottomY - 2, w, 2);
 
     // Panel dividers
     const panels = 5;
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
     for (let i = 1; i < panels; i++) {
       const px = (w / panels) * i;
       ctx.beginPath();
-      ctx.moveTo(px, topY);
+      ctx.moveTo(px, topY + trimH);
       ctx.lineTo(px, bottomY);
       ctx.stroke();
     }
 
-    // Center DEUCE brand mark + flanking venue names
-    const midY = topY + h * 0.54;
+    // Authentic Grand Slam championship lettering across backboards
+    const midY = topY + trimH + (h - trimH) * 0.52;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 italic ${Math.max(16, Math.round(h * 0.44))}px system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-    ctx.fillText('DEUCE', w * 0.5, midY);
 
-    ctx.font = `600 ${Math.max(11, Math.round(h * 0.24))}px system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
-    const label = holiday ? `${surface.venueName} · 雪夜` : surface.venueName;
-    ctx.fillText(label, w * 0.3, midY);
-    ctx.fillText(label, w * 0.7, midY);
+    const centerText =
+      surface.skyTheme === 'ao'
+        ? 'AO'
+        : surface.skyTheme === 'rg'
+          ? 'ROLAND-GARROS'
+          : surface.skyTheme === 'wim'
+            ? 'WIMBLEDON'
+            : 'US OPEN';
+
+    ctx.font =
+      surface.skyTheme === 'wim'
+        ? `800 ${Math.max(13, Math.round(h * 0.34))}px Georgia, "Times New Roman", serif`
+        : `900 ${surface.skyTheme === 'ao' ? '' : 'italic '}${Math.max(13, Math.round(h * (surface.skyTheme === 'ao' ? 0.48 : 0.34)))}px system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = surface.skyTheme === 'wim' ? 'rgba(248, 244, 232, 0.84)' : 'rgba(255, 255, 255, 0.78)';
+    ctx.fillText(centerText, w * 0.5, midY);
+
+    ctx.font = `700 ${Math.max(10, Math.round(h * 0.22))}px system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.54)';
+    const leftLabel = surface.cityLabel;
+    const rightLabel = holiday ? `${surface.arenaLabel} · 雪夜` : surface.arenaLabel;
+    ctx.fillText(leftLabel, w * 0.25, midY);
+    ctx.fillText(rightLabel, w * 0.75, midY);
     ctx.restore();
   }
 
@@ -476,27 +1008,59 @@ export class CourtRenderer {
     project: (x: number, z: number, h?: number) => ScreenPt,
     holiday: boolean
   ): void {
-    // Outer apron background
+    // Authentic Grand Slam outer apron background
     const apronGrad = ctx.createLinearGradient(0, wallBottomY, 0, h);
-    apronGrad.addColorStop(0, holiday ? '#102430' : surface.apronColor);
-    apronGrad.addColorStop(1, holiday ? '#08131b' : surface.outerColor);
+    if (holiday && surface.skyTheme === 'uso') {
+      apronGrad.addColorStop(0, '#185442');
+      apronGrad.addColorStop(1, '#10392d');
+    } else {
+      apronGrad.addColorStop(0, surface.apronColor);
+      apronGrad.addColorStop(1, surface.outerColor);
+    }
     ctx.fillStyle = apronGrad;
     ctx.fillRect(0, wallBottomY, w, h - wallBottomY);
 
-    // Subtle diagonal court texture bands across outer area
+    // Surface-specific outer apron texture (clay broom grain vs subtle hard/grass sheen)
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.022)';
-    for (let i = -4; i < 14; i++) {
-      const bx = i * (w / 10);
-      ctx.beginPath();
-      ctx.moveTo(bx, wallBottomY);
-      ctx.lineTo(bx + w * 0.045, wallBottomY);
-      ctx.lineTo(bx - w * 0.075, h);
-      ctx.lineTo(bx - w * 0.12, h);
-      ctx.closePath();
-      ctx.fill();
+    if (surface.skyTheme === 'rg') {
+      ctx.fillStyle = 'rgba(255, 224, 196, 0.035)';
+      for (let i = 0; i < 18; i++) {
+        const ry = lerp(wallBottomY, h, i / 18);
+        ctx.fillRect(0, ry, w, 2.5);
+      }
+    } else {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.018)';
+      for (let i = -4; i < 14; i++) {
+        const bx = i * (w / 10);
+        ctx.beginPath();
+        ctx.moveTo(bx, wallBottomY);
+        ctx.lineTo(bx + w * 0.045, wallBottomY);
+        ctx.lineTo(bx - w * 0.075, h);
+        ctx.lineTo(bx - w * 0.12, h);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
     ctx.restore();
+
+    // Subtle real-broadcast painted city wordmark on far baseline apron (AO "MELBOURNE", RG "PARIS", USO "NEW YORK")
+    if (surface.skyTheme !== 'wim') {
+      const farApron = project(0, -0.075);
+      ctx.save();
+      ctx.translate(farApron.x, farApron.y);
+      ctx.scale(1, 0.42);
+      ctx.font = `900 ${Math.max(15, Math.round(farApron.k * 34))}px system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle =
+        surface.skyTheme === 'ao'
+          ? 'rgba(255, 255, 255, 0.42)'
+          : surface.skyTheme === 'rg'
+            ? 'rgba(255, 236, 218, 0.28)'
+            : 'rgba(255, 255, 255, 0.34)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(surface.cityLabel, 0, 0);
+      ctx.restore();
+    }
 
     // Inner playable court rectangle (doubles width = 1.335 * singles half-width)
     const doublesX = 1.335;
@@ -505,7 +1069,7 @@ export class CourtRenderer {
     const pNR = project(doublesX, 1);
     const pNL = project(-doublesX, 1);
 
-    // Clip court surface and draw crisp alternating mowed/painted stripes
+    // Clip inner court surface & render surface-authentic finish
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(pFL.x, pFL.y);
@@ -515,22 +1079,86 @@ export class CourtRenderer {
     ctx.closePath();
     ctx.clip();
 
-    const stripes = 8;
-    for (let i = 0; i < stripes; i++) {
-      const x0 = lerp(-doublesX, doublesX, i / stripes);
-      const x1 = lerp(-doublesX, doublesX, (i + 1) / stripes);
-      const a = project(x0, 0);
-      const b = project(x1, 0);
-      const c = project(x1, 1);
-      const d = project(x0, 1);
-      ctx.fillStyle = surface.courtBands[i % surface.courtBands.length];
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.lineTo(c.x, c.y);
-      ctx.lineTo(d.x, d.y);
-      ctx.closePath();
-      ctx.fill();
+    if (surface.skyTheme === 'wim') {
+      // Wimbledon: crisp alternating mowed perennial ryegrass lanes
+      const stripes = 10;
+      for (let i = 0; i < stripes; i++) {
+        const x0 = lerp(-doublesX, doublesX, i / stripes);
+        const x1 = lerp(-doublesX, doublesX, (i + 1) / stripes);
+        const a = project(x0, 0);
+        const b = project(x1, 0);
+        const c = project(x1, 1);
+        const d = project(x0, 1);
+        ctx.fillStyle = i % 2 === 0 ? surface.courtBands[0] : surface.courtBands[1];
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.lineTo(d.x, d.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Authentic Wimbledon Week-2 worn baseline earth patches at center service positions
+      for (const bz of [0.015, 0.985]) {
+        const wp = project(0, bz);
+        const rw = 62 * wp.k;
+        const rh = 14 * wp.k;
+        const wear = ctx.createRadialGradient(wp.x, wp.y, 2, wp.x, wp.y, rw);
+        wear.addColorStop(0, 'rgba(182, 146, 92, 0.42)');
+        wear.addColorStop(0.55, 'rgba(164, 134, 84, 0.18)');
+        wear.addColorStop(1, 'rgba(164, 134, 84, 0)');
+        ctx.fillStyle = wear;
+        ctx.beginPath();
+        ctx.ellipse(wp.x, wp.y, rw, rh, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (surface.skyTheme === 'rg') {
+      // Roland-Garros: rich continuous crushed red-brick Terre Battue clay + brushed dust texture
+      const clayGrad = ctx.createLinearGradient(0, pFL.y, 0, pNL.y);
+      clayGrad.addColorStop(0, surface.courtBands[1]);
+      clayGrad.addColorStop(0.55, surface.courtBands[0]);
+      clayGrad.addColorStop(1, surface.courtBands[2]);
+      ctx.fillStyle = clayGrad;
+      ctx.fillRect(0, pFL.y, w, pNL.y - pFL.y);
+
+      // Subtle broom-swept horizontal clay ridges & baseline slide scuffs
+      ctx.fillStyle = 'rgba(255, 222, 188, 0.05)';
+      for (let i = 0; i < 16; i++) {
+        const y = lerp(pFL.y, pNL.y, i / 16);
+        ctx.fillRect(0, y, w, 2);
+      }
+      for (const bz of [0.03, 0.97]) {
+        const sp = project(0, bz);
+        const scuff = ctx.createRadialGradient(sp.x, sp.y, 3, sp.x, sp.y, 78 * sp.k);
+        scuff.addColorStop(0, 'rgba(240, 180, 136, 0.24)');
+        scuff.addColorStop(1, 'rgba(240, 180, 136, 0)');
+        ctx.fillStyle = scuff;
+        ctx.beginPath();
+        ctx.ellipse(sp.x, sp.y, 78 * sp.k, 16 * sp.k, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Australian Open & US Open: smooth pro acrylic hard court (uniform matte blue with soft overhead light sheen)
+      const hardGrad = ctx.createLinearGradient(0, pFL.y, 0, pNL.y);
+      hardGrad.addColorStop(0, surface.courtBands[1]);
+      hardGrad.addColorStop(0.5, surface.courtBands[0]);
+      hardGrad.addColorStop(1, surface.courtBands[2]);
+      ctx.fillStyle = hardGrad;
+      ctx.fillRect(0, pFL.y, w, pNL.y - pFL.y);
+
+      // Subtle center stadium overhead light sheen
+      const sheen = ctx.createRadialGradient(
+        w * 0.5,
+        lerp(pFL.y, pNL.y, 0.42),
+        10,
+        w * 0.5,
+        lerp(pFL.y, pNL.y, 0.42),
+        w * 0.42
+      );
+      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.09)');
+      sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(0, pFL.y, w, pNL.y - pFL.y);
     }
 
     // Subtle sunlight wash or chilly winter frost glaze
@@ -539,9 +1167,9 @@ export class CourtRenderer {
       glaze.addColorStop(0, 'rgba(130, 195, 255, 0.14)');
       glaze.addColorStop(1, 'rgba(10, 26, 48, 0.22)');
     } else {
-      glaze.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+      glaze.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
       glaze.addColorStop(0.5, 'rgba(255, 255, 255, 0)');
-      glaze.addColorStop(1, 'rgba(0, 0, 0, 0.12)');
+      glaze.addColorStop(1, 'rgba(0, 0, 0, 0.11)');
     }
     ctx.fillStyle = glaze;
     ctx.fillRect(0, pFL.y, w, pNL.y - pFL.y);

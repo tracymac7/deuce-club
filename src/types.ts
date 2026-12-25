@@ -57,6 +57,9 @@ export interface RacketSpec {
 export interface SurfaceSpec {
   id: number;
   name: string;
+  slamName: string;
+  cityLabel: string;
+  arenaLabel: string;
   venueName: string;
   tagline: string;
   bounceSpeed: number; // post-bounce time factor (lower = faster skid)
@@ -64,7 +67,9 @@ export interface SurfaceSpec {
   courtBands: [string, string, string];
   apronColor: string;
   outerColor: string;
-  skyTheme: 'harbor' | 'stadium' | 'clay' | 'grass';
+  wallColors: [string, string];
+  wallTrim: string;
+  skyTheme: 'ao' | 'rg' | 'wim' | 'uso';
 }
 
 export interface ComboTier {

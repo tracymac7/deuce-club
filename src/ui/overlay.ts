@@ -140,7 +140,7 @@ export class UIOverlay {
           <button class="winter-banner" data-act="open:winter">
             <span class="winter-banner-left">
               <span>❄</span>
-              <span>圣诞雪夜赛 · 滨江灯光球场</span>
+              <span>圣诞雪夜赛 · 纽约阿瑟·阿什球场</span>
             </span>
             <span class="winter-banner-right">限时特邀 12.15 – 01.06 ›</span>
           </button>
@@ -180,15 +180,15 @@ export class UIOverlay {
           <button class="dock-item" data-act="open:surface">
             <div class="dock-thumb" style="background: ${
               s.holiday
-                ? 'linear-gradient(135deg, #273475, #8e1d3b)'
-                : `linear-gradient(135deg, ${surface.courtBands[0]}, ${surface.courtBands[1]})`
+                ? 'linear-gradient(135deg, #0d244c, #8e1d3b)'
+                : `linear-gradient(135deg, ${surface.apronColor} 0%, ${surface.apronColor} 32%, ${surface.courtBands[0]} 32%, ${surface.courtBands[1]} 100%)`
             };">
-              <span style="font-size:11px;font-weight:800;letter-spacing:.08em;color:#fff;">${
+              <span style="font-size:11px;font-weight:900;letter-spacing:.06em;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,0.65);">${
                 s.holiday ? '❄ 雪夜' : surface.name
               }</span>
             </div>
             <div class="dock-meta">
-              <div class="dock-label">场地</div>
+              <div class="dock-label">球场</div>
               <div class="dock-value">${s.holiday ? `${surface.venueName} · 雪夜` : surface.venueName}</div>
             </div>
           </button>
@@ -345,27 +345,27 @@ export class UIOverlay {
         </button>`;
       }).join('')}</div>`;
     } else if (panel === 'surface') {
-      title = '选择球场';
+      title = '选择四大满贯球场';
       const winterRow = isWinterEventWindow()
         ? `<button class="option-row ${s.holiday ? 'active' : ''}" data-act="pick:surface:winter">
-            <div class="swatch-box" style="background: linear-gradient(135deg, #273475, #8e1d3b);">
+            <div class="swatch-box" style="background: linear-gradient(135deg, #0d244c, #8e1d3b);">
               <span style="font-size:12px;font-weight:800;">❄ 雪夜</span>
             </div>
             <div class="option-main">
-              <div class="option-name">滨江老船厂 · 圣诞雪夜 <span class="option-pill" style="background:rgba(217,38,56,0.28);color:#ffd88a;">圣诞默认</span></div>
-              <div class="option-desc">漫天飘雪 · 滨江暖灯 · 圣诞限定硬地球场</div>
+              <div class="option-name">纽约 · 阿瑟·阿什圣诞雪夜 <span class="option-pill" style="background:rgba(217,38,56,0.28);color:#ffd88a;">圣诞默认</span></div>
+              <div class="option-desc">漫天飘雪 · 纽约法拉盛夜场 · 圣诞限定蓝绿硬地</div>
             </div>
           </button>`
         : '';
       body = `<div class="option-stack">${winterRow}${SURFACES.map(
         (sf) => `
         <button class="option-row ${!s.holiday && sf.id === s.surfaceId ? 'active' : ''}" data-act="pick:surface:${sf.id}">
-          <div class="swatch-box" style="background: linear-gradient(135deg, ${sf.courtBands[0]}, ${sf.courtBands[1]});">
-            <span style="font-size:12px;font-weight:800;">${sf.name}</span>
+          <div class="swatch-box" style="background: linear-gradient(135deg, ${sf.apronColor} 0%, ${sf.apronColor} 34%, ${sf.courtBands[0]} 34%, ${sf.courtBands[1]} 100%);">
+            <span style="font-size:12px;font-weight:900;text-shadow:0 1px 4px rgba(0,0,0,0.65);">${sf.name}</span>
           </div>
           <div class="option-main">
             <div class="option-name">${sf.venueName} <span class="option-pill">${sf.tagline}</span></div>
-            <div class="option-desc">弹跳高度 ×${sf.bounceHeight.toFixed(2)} · 落地节奏 ×${sf.bounceSpeed.toFixed(2)}</div>
+            <div class="option-desc">${sf.slamName} · 弹跳 ×${sf.bounceHeight.toFixed(2)} · 球速节奏 ×${sf.bounceSpeed.toFixed(2)}</div>
           </div>
         </button>`
       ).join('')}</div>`;
@@ -376,8 +376,8 @@ export class UIOverlay {
         <div class="winter-hero">
           <img class="winter-hero-bg" src="./assets/skyline-harbor.jpg" alt="" />
           <div class="winter-hero-scrim"></div>
-          <div style="font-size:12px;color:#ffdca8;font-weight:700;">WINTER NIGHT OPEN</div>
-          <div style="font-size:20px;font-weight:900;">滨江老船厂 · 雪夜硬地</div>
+          <div style="font-size:12px;color:#ffdca8;font-weight:700;">NEW YORK WINTER NIGHT OPEN</div>
+          <div style="font-size:20px;font-weight:900;">纽约 · 阿瑟·阿什雪夜赛</div>
         </div>
         <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px;">
           选择雪夜对手 · <strong style="color:#fff;">${PLAYERS[s.winterCpuId].name}</strong>
@@ -398,7 +398,7 @@ export class UIOverlay {
             .join('')}
         </div>
         <button class="btn-primary" style="width:100%;" data-act="start:winter">开始雪夜赛</button>
-        <div class="modal-footnote">漫天飘雪 · 滨江暖灯 · 圣诞特邀对决</div>`;
+        <div class="modal-footnote">漫天飘雪 · 纽约法拉盛灯光球场 · 圣诞特邀对决</div>`;
     } else if (panel === 'duel') {
       title = '好友对战';
       body = `
