@@ -1,0 +1,17 @@
+{
+  "name": "deuce-club",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Deuce Club — Sudden-death two-point HTML5 Canvas tennis game with custom software 3D player rasterizer, Web Audio synth, and local/PK multiplayer.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

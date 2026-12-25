@@ -1,0 +1,257 @@
+import type { ComboTier, PlayerProfile, RacketSpec, SurfaceSpec } from './types';
+
+export const COURT_HALF_WIDTH_M = 4.115; // ITF singles half-width
+export const COURT_LENGTH_M = 23.77; // ITF baseline-to-baseline length
+export const BALL_RADIUS_M = 0.0335;
+export const COURT_LIMIT_X = 1.18;
+
+export const PLAYERS: PlayerProfile[] = [
+  {
+    id: 0,
+    name: '拉法',
+    title: '红土强攻 · 双反',
+    oneHandedBH: false,
+    female: false,
+    speedStat: 1.03,
+    powerStat: 1.05,
+    avatarCol: 0,
+    avatarRow: 0,
+    palette: {
+      skin: 0xc27b4d,
+      jersey: 0xf45b1c,
+      trim: 0xffd7b0,
+      hair: 0x281b15,
+      bottom: 0x16293d,
+      accent: 0xff7b3a,
+    },
+  },
+  {
+    id: 1,
+    name: '罗杰',
+    title: '经典单反 · 优雅',
+    oneHandedBH: true,
+    female: false,
+    speedStat: 1.02,
+    powerStat: 1.02,
+    avatarCol: 1,
+    avatarRow: 0,
+    palette: {
+      skin: 0xebb18b,
+      jersey: 0xfaf7ee,
+      trim: 0x1b3b5a,
+      hair: 0x4b2f1f,
+      bottom: 0x1b2d4a,
+      accent: 0xf8f9fc,
+      headband: true,
+    },
+  },
+  {
+    id: 2,
+    name: '卡洛',
+    title: '全场覆盖 · 双反',
+    oneHandedBH: false,
+    female: false,
+    speedStat: 1.08,
+    powerStat: 1.03,
+    avatarCol: 2,
+    avatarRow: 0,
+    palette: {
+      skin: 0xb1673e,
+      jersey: 0x15355a,
+      trim: 0x5beee6,
+      hair: 0x1a151b,
+      bottom: 0x102438,
+      accent: 0x4ee7e1,
+      headband: true,
+    },
+  },
+  {
+    id: 3,
+    name: '塞琳',
+    title: '力量控场 · 双反',
+    oneHandedBH: false,
+    female: true,
+    speedStat: 1.01,
+    powerStat: 1.08,
+    avatarCol: 0,
+    avatarRow: 1,
+    palette: {
+      skin: 0x8f4c2f,
+      jersey: 0x0d7458,
+      trim: 0xffd87c,
+      hair: 0x1e1518,
+      bottom: 0x094e3f,
+      accent: 0xffd87c,
+    },
+  },
+  {
+    id: 4,
+    name: '玛莎',
+    title: '底线平击 · 双反',
+    oneHandedBH: false,
+    female: true,
+    speedStat: 1.02,
+    powerStat: 1.06,
+    avatarCol: 1,
+    avatarRow: 1,
+    palette: {
+      skin: 0xf0b894,
+      jersey: 0xc91e60,
+      trim: 0xffdce8,
+      hair: 0x582c1d,
+      bottom: 0x8e1543,
+      accent: 0xf54284,
+      headband: true,
+    },
+  },
+  {
+    id: 5,
+    name: '琳娜',
+    title: '疾风追球 · 双反',
+    oneHandedBH: false,
+    female: true,
+    speedStat: 1.07,
+    powerStat: 1.03,
+    avatarCol: 2,
+    avatarRow: 1,
+    palette: {
+      skin: 0xecb187,
+      jersey: 0xfcfaf0,
+      trim: 0x164d38,
+      hair: 0x261b17,
+      bottom: 0xf6f1e1,
+      accent: 0xfaf8f0,
+      visor: true,
+    },
+  },
+  {
+    id: 6,
+    name: '雪夜老人',
+    title: '雪夜特邀 · 传奇',
+    oneHandedBH: true,
+    female: false,
+    winterGuest: true,
+    speedStat: 1.04,
+    powerStat: 1.06,
+    avatarCol: -1,
+    avatarRow: -1,
+    palette: {
+      skin: 0xe6a17a,
+      jersey: 0xd91d36,
+      trim: 0xfff8ec,
+      hair: 0xf7f2e8,
+      bottom: 0xa11328,
+      accent: 0xfff8ec,
+      santaHat: true,
+    },
+  },
+];
+
+export const RACKETS: RacketSpec[] = [
+  {
+    id: 0,
+    name: '均衡',
+    tagline: '大甜区',
+    detail: '更宽容的站位与甜点触发窗口，稳健拉锯首选',
+    colorHex: '#c8ff2e',
+    frameColor: 0xc8ff2e,
+    glowHex: '#d8ff72',
+    sweetBonus: 1.22,
+    speedBonus: 1.0,
+    angleBonus: 1.0,
+  },
+  {
+    id: 1,
+    name: '重炮',
+    tagline: '高球速',
+    detail: '更强劲的出球初速与重击压迫，暴力制胜',
+    colorHex: '#ff6b2b',
+    frameColor: 0xff6b2b,
+    glowHex: '#ff9660',
+    sweetBonus: 0.96,
+    speedBonus: 1.12,
+    angleBonus: 0.96,
+  },
+  {
+    id: 2,
+    name: '旋风',
+    tagline: '大角度',
+    detail: '拉出更刁钻的斜线落点与强烈侧旋，调动对手',
+    colorHex: '#3be4ff',
+    frameColor: 0x3be4ff,
+    glowHex: '#8bf1ff',
+    sweetBonus: 1.02,
+    speedBonus: 1.01,
+    angleBonus: 1.16,
+  },
+];
+
+export const SURFACES: SurfaceSpec[] = [
+  {
+    id: 0,
+    name: '硬地',
+    venueName: '蓝钻主赛场',
+    tagline: '球速均衡',
+    bounceSpeed: 1.0,
+    bounceHeight: 1.06,
+    courtBands: ['#0c5ba8', '#1174c4', '#0e66b8'],
+    apronColor: '#0e4c6b',
+    outerColor: '#0b3c54',
+    skyTheme: 'stadium',
+  },
+  {
+    id: 1,
+    name: '红土',
+    venueName: '太阳红土场',
+    tagline: '慢球高弹',
+    bounceSpeed: 1.32,
+    bounceHeight: 1.28,
+    courtBands: ['#bc512c', '#d16838', '#c55b31'],
+    apronColor: '#9b4027',
+    outerColor: '#7a3120',
+    skyTheme: 'clay',
+  },
+  {
+    id: 2,
+    name: '草地',
+    venueName: '温布草地球场',
+    tagline: '快球低弹',
+    bounceSpeed: 0.8,
+    bounceHeight: 0.84,
+    courtBands: ['#217d53', '#2c9360', '#248658'],
+    apronColor: '#196240',
+    outerColor: '#134e34',
+    skyTheme: 'grass',
+  },
+  {
+    id: 3,
+    name: '滨江硬地',
+    venueName: '滨江老船厂',
+    tagline: '江岸夜景硬地',
+    bounceSpeed: 1.0,
+    bounceHeight: 1.06,
+    courtBands: ['#176e74', '#239190', '#1a7d80'],
+    apronColor: '#164d52',
+    outerColor: '#123e46',
+    skyTheme: 'harbor',
+  },
+];
+
+export const COMBO_TIERS: ComboTier[] = [
+  { key: 'nice', label: 'NICE', color: '#7affbe', deepColor: '#0eb67d', duration: 0.62 },
+  { key: 'better', label: 'BETTER', color: '#5beaff', deepColor: '#0084f5', duration: 0.68 },
+  { key: 'excellent', label: 'EXCELLENT', color: '#eda8ff', deepColor: '#8d42ff', duration: 0.74 },
+  { key: 'perfect', label: 'PERFECT', color: '#ffae54', deepColor: '#ff442b', duration: 0.82 },
+  { key: 'unbelievable', label: 'UNBELIEVABLE', color: '#ffe54f', deepColor: '#ff840e', duration: 0.96 },
+];
+
+export function getComboTier(combo: number): ComboTier {
+  const idx = Math.max(0, Math.min(COMBO_TIERS.length - 1, combo - 1));
+  return COMBO_TIERS[idx];
+}
+
+export function isWinterEventWindow(now = new Date()): boolean {
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
+  return (m === 12 && d >= 10) || (m === 1 && d <= 15);
+}

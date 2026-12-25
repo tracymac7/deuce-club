@@ -1,0 +1,1240 @@
+import {
+  COURT_LIMIT_X,
+  PLAYERS,
+  RACKETS,
+  SURFACES,
+  getComboTier,
+} from '../data';
+import { CourtAudio } from './audio';
+import { DuelChannel, type DuelPacket, encodeChallengeCode } from './multiplayer';
+import {
+  clamp,
+  evaluateFootwork,
+  evaluateStroke,
+  judgeLineCall,
+  lerp,
+  sampleBallPosition,
+  seededRandom,
+} from './physics';
+import type { BallState, CareerStats, ChallengeReport, MatchState, ShotPlan } from '../types';
+
+const STATS_KEY = 'deuce-club.career.v1';
+const PREFS_KEY = 'deuce-club.prefs.v1';
+
+interface GesturePointer {
+  id: number;
+  startX: number;
+  startY: number;
+  currX: number;
+  currY: number;
+  startTime: number;
+  lastTime: number;
+  upwardSpeed: number;
+  swiping: boolean;
+  planted: boolean;
+}
+
+export class MatchEngine {
+  public readonly state: MatchState;
+  public readonly stats: CareerStats;
+  public readonly audio = new CourtAudio();
+  public duel: DuelChannel | null = null;
+  public duelRematchLocal = false;
+  public duelRematchPeer = false;
+
+  private pointer: GesturePointer | null = null;
+  private keys = { left: false, right: false, charge: false, chargeStart: 0 };
+  private stepAudioCooldown = 0;
+  private onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_end' | 'toast', msg?: string) => void;
+
+  constructor(
+    onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_end' | 'toast', msg?: string) => void
+  ) {
+    this.onStateEvent = onStateEvent;
+    this.stats = this.loadStats();
+    const prefs = this.loadPrefs();
+
+    this.state = {
+      scene: 'menu',
+      phase: 'toss',
+      clock: 0,
+      paused: false,
+      holiday: false,
+      heroId: prefs.heroId,
+      cpuId: prefs.cpuId,
+      winterCpuId: 6,
+      racketId: prefs.racketId,
+      surfaceId: prefs.surfaceId,
+
+      advantage: 0,
+      pointsPlayed: 0,
+      pointsWon: 0,
+      savedMatchPoints: 0,
+      rally: 0,
+      bestRally: 0,
+      topSpeed: 0,
+      perfectCount: 0,
+      combo: 0,
+      peakCombo: 0,
+      lastWon: true,
+      pointReason: '',
+      difficulty: 0.52,
+      seed: 0,
+      serveIndex: 0,
+
+      playerX: 0,
+      playerTargetX: 0,
+      playerVelX: 0,
+      opponentX: 0,
+      opponentTargetX: 0,
+      opponentVelX: 0,
+      opponentSide: 1,
+      opponentSwingAt: -10,
+      playerSwingAt: -10,
+      playerSwingSide: 1,
+      playerSwingSweet: false,
+
+      ball: null,
+      tossAge: 0,
+      pointAge: 0,
+      nextBounceX: 0,
+      nextBounceZ: 0.72,
+      nextEndX: 0,
+      serveByPlayer: false,
+
+      charging: false,
+      chargeLevel: 0,
+      chargeStartClock: 0,
+      aimPlan: null,
+      queuedSwing: null,
+
+      hitStop: 0,
+      shake: 0,
+      flash: 0,
+      calloutText: '',
+      calloutSub: '',
+      calloutTier: null,
+      calloutAge: 9,
+      shotToast: '',
+      shotToastAge: 0,
+      lastLineCall: null,
+      replayAge: 9,
+      particles: [],
+      trail: [],
+
+      tutorialActive: this.stats.wins + this.stats.losses === 0,
+      tutorialDismissed: false,
+      rival: null,
+      sameServe: true,
+      duelMode: false,
+      duelCode: '',
+      duelHost: false,
+      duelWaitingPeer: false,
+    };
+
+    this.audio.musicEnabled = prefs.music;
+    this.audio.sfxEnabled = prefs.sfx;
+  }
+
+  public savePrefs(): void {
+    try {
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          heroId: this.state.heroId,
+          cpuId: this.state.cpuId,
+          racketId: this.state.racketId,
+          surfaceId: this.state.surfaceId,
+          music: this.audio.musicEnabled,
+          sfx: this.audio.sfxEnabled,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private loadPrefs() {
+    const fallback = { heroId: 5, cpuId: 0, racketId: 0, surfaceId: 3, music: true, sfx: true };
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      if (!raw) return fallback;
+      const p = JSON.parse(raw);
+      return {
+        heroId: clamp(Number(p.heroId ?? 5), 0, 5),
+        cpuId: clamp(Number(p.cpuId ?? 0), 0, 5),
+        racketId: clamp(Number(p.racketId ?? 0), 0, 2),
+        surfaceId: clamp(Number(p.surfaceId ?? 3), 0, 3),
+        music: p.music !== false,
+        sfx: p.sfx !== false,
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private loadStats(): CareerStats {
+    const fallback: CareerStats = {
+      wins: 0,
+      losses: 0,
+      bestRally: 0,
+      bestStreak: 0,
+      currentStreak: 0,
+      topSpeed: 0,
+      totalPerfects: 0,
+    };
+    try {
+      const raw = localStorage.getItem(STATS_KEY);
+      if (!raw) return fallback;
+      return { ...fallback, ...JSON.parse(raw) };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private saveStats(): void {
+    try {
+      localStorage.setItem(STATS_KEY, JSON.stringify(this.stats));
+    } catch {
+      // ignore
+    }
+  }
+
+  public getActiveOpponentId(): number {
+    if (this.state.duelMode) return this.state.cpuId;
+    return this.state.holiday ? this.state.winterCpuId : this.state.cpuId;
+  }
+
+  public startSoloMatch(holiday = false): void {
+    this.closeDuel();
+    const s = this.state;
+    s.holiday = holiday;
+    if (holiday) {
+      s.surfaceId = 3; // Waterfront Harbor Snow Night!
+    }
+    const rival = s.rival;
+    s.seed =
+      rival && s.sameServe ? rival.seed : Math.floor(Math.random() * 1_000_000_000);
+    s.difficulty = rival
+      ? rival.difficulty
+      : clamp(0.46 + this.stats.currentStreak * 0.055 - (this.stats.losses > 0 && this.stats.wins === 0 ? 0.06 : 0), 0.32, 0.85);
+    this.resetMatchState();
+    this.beginPoint();
+    this.audio.unlock();
+    this.audio.setMusicState(true, s.holiday);
+    this.onStateEvent?.('scene');
+  }
+
+  public openDuelRoom(code: string, isHost: boolean): void {
+    this.closeDuel();
+    const s = this.state;
+    s.duelMode = true;
+    s.duelCode = code;
+    s.duelHost = isHost;
+    s.duelWaitingPeer = true;
+    this.duelRematchLocal = false;
+    this.duelRematchPeer = false;
+
+    this.duel = new DuelChannel(code, (pkt) => this.handleDuelPacket(pkt));
+    if (!isHost) {
+      this.duel.send({
+        kind: 'join',
+        heroId: s.heroId,
+        racketId: s.racketId,
+      });
+    }
+  }
+
+  public closeDuel(): void {
+    if (this.duel) {
+      this.duel.send({ kind: 'leave' });
+      this.duel.close();
+      this.duel = null;
+    }
+    this.state.duelMode = false;
+    this.state.duelCode = '';
+    this.state.duelWaitingPeer = false;
+  }
+
+  public requestDuelRematch(): void {
+    if (!this.duel) return;
+    this.duelRematchLocal = true;
+    this.duel.send({ kind: 'rematch' });
+    this.checkDuelRematch();
+  }
+
+  private checkDuelRematch(): void {
+    if (this.duelRematchLocal && this.duelRematchPeer) {
+      this.duelRematchLocal = false;
+      this.duelRematchPeer = false;
+      this.resetMatchState();
+      this.beginPoint();
+      this.onStateEvent?.('scene');
+    }
+  }
+
+  private handleDuelPacket(pkt: DuelPacket): void {
+    const s = this.state;
+    if (pkt.kind === 'join' && s.duelHost && s.duelWaitingPeer) {
+      s.cpuId = pkt.heroId ?? 0;
+      s.duelWaitingPeer = false;
+      s.seed = Math.floor(Math.random() * 1_000_000_000);
+      this.duel?.send({
+        kind: 'ready',
+        heroId: s.heroId,
+        surfaceId: s.surfaceId,
+        holiday: s.holiday,
+        seed: s.seed,
+      });
+      this.resetMatchState();
+      this.beginPoint();
+      this.audio.setMusicState(true, s.holiday);
+      this.onStateEvent?.('duel_ready');
+    } else if (pkt.kind === 'ready' && !s.duelHost) {
+      s.cpuId = pkt.heroId ?? 5;
+      s.surfaceId = pkt.surfaceId ?? 3;
+      s.holiday = Boolean(pkt.holiday);
+      s.seed = pkt.seed ?? 42;
+      s.duelWaitingPeer = false;
+      this.resetMatchState();
+      this.beginPoint();
+      this.audio.setMusicState(true, s.holiday);
+      this.onStateEvent?.('duel_ready');
+    } else if (pkt.kind === 'shot' && s.scene === 'game') {
+      // Mirror remote coordinates (-x, 1-z) into local incoming ball
+      const startX = -(pkt.startX ?? 0);
+      const bounceX = -(pkt.bounceX ?? 0);
+      const bounceZ = clamp(1 - (pkt.bounceZ ?? 0.2), 0.45, 0.98);
+      const endX = -(pkt.endX ?? bounceX);
+      const spin = -(pkt.spin ?? 0);
+      this.launchIncomingBall({
+        startX,
+        bounceX,
+        bounceZ,
+        endX,
+        spin,
+        arc: pkt.arc ?? 1.25,
+        duration: pkt.duration ?? 0.95,
+        speedKmh: pkt.speedKmh ?? 135,
+        isServe: s.rally === 0,
+        sweetShot: Boolean(pkt.sweet),
+        tierIndex: pkt.tierIndex ?? 0,
+      });
+      s.opponentSwingAt = s.clock;
+      s.opponentSide = startX >= s.opponentX ? 1 : -1;
+      this.audio.play(s.rally === 0 ? 'serve' : 'hit', s.surfaceId);
+    } else if (pkt.kind === 'lost' && s.scene === 'game' && s.phase !== 'point') {
+      this.awardPoint(true, pkt.why || '对手失误');
+    } else if (pkt.kind === 'rematch') {
+      this.duelRematchPeer = true;
+      this.checkDuelRematch();
+    } else if (pkt.kind === 'leave') {
+      this.onStateEvent?.('toast', '对手已离开房间');
+      this.closeDuel();
+      this.returnToMenu();
+    }
+  }
+
+  public returnToMenu(): void {
+    this.state.scene = 'menu';
+    this.state.paused = false;
+    this.state.ball = null;
+    this.clearGesture();
+    this.audio.setMusicState(false, this.state.holiday);
+    this.onStateEvent?.('scene');
+  }
+
+  public setPaused(p: boolean): void {
+    if (this.state.scene !== 'game' || this.state.duelMode) return;
+    this.state.paused = p;
+    this.clearGesture();
+    this.audio.setMusicState(!p, this.state.holiday);
+  }
+
+  public buildChallengeReport(): ChallengeReport {
+    const s = this.state;
+    return {
+      heroId: s.heroId,
+      cpuId: this.getActiveOpponentId(),
+      racketId: s.racketId,
+      surfaceId: s.surfaceId,
+      holiday: s.holiday,
+      wonPts: s.pointsWon,
+      lostPts: s.pointsPlayed - s.pointsWon,
+      topSpeed: s.topSpeed,
+      bestRally: s.bestRally,
+      perfects: s.perfectCount,
+      peakCombo: s.peakCombo,
+      seed: s.seed,
+      difficulty: s.difficulty,
+    };
+  }
+
+  public getShareUrl(): string {
+    const code = encodeChallengeCode(this.buildChallengeReport());
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.searchParams.set('pk', code);
+    return url.toString();
+  }
+
+  private resetMatchState(): void {
+    const s = this.state;
+    s.scene = 'game';
+    s.paused = false;
+    s.advantage = 0;
+    s.pointsPlayed = 0;
+    s.pointsWon = 0;
+    s.savedMatchPoints = 0;
+    s.rally = 0;
+    s.bestRally = 0;
+    s.topSpeed = 0;
+    s.perfectCount = 0;
+    s.combo = 0;
+    s.peakCombo = 0;
+    s.serveIndex = 0;
+    s.playerX = 0;
+    s.playerTargetX = 0;
+    s.playerVelX = 0;
+    s.opponentX = 0;
+    s.opponentTargetX = 0;
+    s.opponentVelX = 0;
+    s.hitStop = 0;
+    s.shake = 0;
+    s.flash = 0;
+    s.particles = [];
+    s.trail = [];
+    s.calloutAge = 9;
+    s.shotToastAge = 0;
+    s.replayAge = 9;
+    s.lastLineCall = null;
+    this.clearGesture();
+  }
+
+  private beginPoint(): void {
+    const s = this.state;
+    s.rally = 0;
+    s.combo = 0;
+    s.ball = null;
+    s.trail = [];
+    s.aimPlan = null;
+    s.queuedSwing = null;
+    s.charging = false;
+    s.chargeLevel = 0;
+    this.pointer = null;
+
+    // Alternate service box side every point (deuce court -> ad court)
+    const boxSign = s.pointsPlayed % 2 === 0 ? 1 : -1;
+    s.opponentX = -boxSign * 0.42;
+    s.opponentTargetX = s.opponentX;
+    s.playerX = boxSign * 0.36;
+    s.playerTargetX = s.playerX;
+
+    if (s.duelMode) {
+      const hostServes = s.pointsPlayed % 2 === 0;
+      s.serveByPlayer = s.duelHost ? hostServes : !hostServes;
+      if (s.serveByPlayer) {
+        // Auto-toss & serve after brief poise so duel feels snappy
+        s.phase = 'toss';
+        s.tossAge = 0;
+      } else {
+        s.phase = 'await';
+        s.tossAge = 0;
+      }
+    } else {
+      // In solo mode, opponent serves smoothly into the player's return window (keeps every rally instant & thrilling!)
+      s.serveByPlayer = false;
+      s.phase = 'toss';
+      s.tossAge = 0;
+    }
+  }
+
+  private launchCpuServe(): void {
+    const s = this.state;
+    const r1 = seededRandom(s.seed, s.serveIndex * 3 + 1);
+    const r2 = seededRandom(s.seed, s.serveIndex * 3 + 2);
+    const r3 = seededRandom(s.seed, s.serveIndex * 3 + 3);
+    s.serveIndex++;
+
+    const boxSign = s.pointsPlayed % 2 === 0 ? 1 : -1;
+    const startX = -boxSign * 0.4;
+    const bounceX = boxSign * lerp(0.14, 0.78, r1);
+    const bounceZ = lerp(0.64, 0.77, r2);
+    const endX = clamp(bounceX + (bounceX - startX) * 0.35, -1.04, 1.04);
+    const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
+    const speedKmh = Math.round(lerp(142, 186, r3 * 0.65 + s.difficulty * 0.35));
+    const duration = clamp(lerp(1.18, 0.92, s.difficulty) * (0.94 + surface.bounceSpeed * 0.06), 0.85, 1.24);
+
+    s.opponentX = startX;
+    s.opponentSwingAt = s.clock;
+    s.opponentSide = 1;
+    this.audio.play('serve', s.surfaceId);
+
+    this.launchIncomingBall({
+      startX,
+      bounceX,
+      bounceZ,
+      endX,
+      spin: (r3 - 0.5) * 0.14,
+      arc: 0.74,
+      duration,
+      speedKmh,
+      isServe: true,
+      sweetShot: false,
+      tierIndex: 0,
+    });
+  }
+
+  private launchDuelAutoServe(): void {
+    const s = this.state;
+    const boxSign = s.pointsPlayed % 2 === 0 ? 1 : -1;
+    const startX = boxSign * 0.38;
+    const bounceX = -boxSign * (0.28 + Math.random() * 0.42);
+    const bounceZ = 0.24 + Math.random() * 0.12;
+    const endX = clamp(bounceX + (bounceX - startX) * 0.3, -0.96, 0.96);
+    const duration = 1.02;
+    const speedKmh = 158;
+
+    s.playerX = startX;
+    s.playerSwingAt = s.clock;
+    s.playerSwingSide = 1;
+    s.playerSwingSweet = false;
+    this.audio.play('serve', s.surfaceId);
+
+    s.ball = {
+      incoming: false,
+      isServe: true,
+      startX,
+      startH: 2.35,
+      bounceX,
+      bounceZ,
+      endX,
+      endH: 0.95,
+      spin: 0.06 * -boxSign,
+      arc: 0.72,
+      bounceU: 0.64,
+      u: 0,
+      duration,
+      bounced: false,
+      netFault: false,
+      speedKmh,
+      sweetShot: false,
+      tierIndex: 0,
+    };
+    s.phase = 'flight';
+    this.duel?.send({
+      kind: 'shot',
+      point: s.pointsPlayed,
+      startX,
+      bounceX,
+      bounceZ,
+      endX,
+      spin: s.ball.spin,
+      arc: s.ball.arc,
+      duration,
+      speedKmh,
+    });
+  }
+
+  private launchIncomingBall(cfg: {
+    startX: number;
+    bounceX: number;
+    bounceZ: number;
+    endX: number;
+    spin: number;
+    arc: number;
+    duration: number;
+    speedKmh: number;
+    isServe: boolean;
+    sweetShot: boolean;
+    tierIndex: number;
+  }): void {
+    const s = this.state;
+    const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
+    const bounceU = clamp(0.6 + (cfg.bounceZ - 0.6) * 0.35, 0.52, 0.74);
+
+    s.ball = {
+      incoming: true,
+      isServe: cfg.isServe,
+      startX: cfg.startX,
+      startH: cfg.isServe ? 2.35 : 1.05,
+      bounceX: cfg.bounceX,
+      bounceZ: cfg.bounceZ,
+      endX: cfg.endX,
+      endH: clamp(0.88 * surface.bounceHeight, 0.65, 1.3),
+      spin: cfg.spin,
+      arc: cfg.arc,
+      bounceU,
+      u: 0,
+      duration: cfg.duration,
+      bounced: false,
+      netFault: false,
+      speedKmh: cfg.speedKmh,
+      sweetShot: cfg.sweetShot,
+      tierIndex: cfg.tierIndex,
+    };
+    s.nextBounceX = cfg.bounceX;
+    s.nextBounceZ = cfg.bounceZ;
+    s.nextEndX = cfg.endX;
+    s.phase = 'receive';
+  }
+
+  /** Compute shot aim & depth from drag/swipe vector */
+  private computeAimPlan(dx: number, dy: number, upwardSpeed: number, viewportW: number): ShotPlan {
+    const s = this.state;
+    const racket = RACKETS[s.racketId] ?? RACKETS[0];
+    const latRange = Math.max(70, Math.min(210, viewportW * 0.19)) / racket.angleBonus;
+    const rawNorm = (Math.abs(dx) - 6 > 0 ? Math.abs(dx) - 6 : 0) / latRange;
+    // Soft knee near the sideline (0.90) so skilled players can paint the lines cleanly
+    const shaped =
+      rawNorm < 0.88
+        ? rawNorm
+        : rawNorm < 1.24
+          ? 0.88 + (rawNorm - 0.88) * 0.28
+          : 0.98 + (rawNorm - 1.24) * 0.75;
+    const targetX = Math.sign(dx) * Math.min(1.24, shaped);
+
+    const holdPower = s.charging ? 0.26 + 0.56 * clamp((s.clock - s.chargeStartClock) / 0.58) : 0.26;
+    const swipeBoost = Math.min(0.16, dy / 620) + Math.max(0, dy - 160) * 0.0012;
+    const flickPower = 0.26 + Math.min(0.55, dy * 0.0046) * clamp((upwardSpeed - 90) / 850);
+    const power = clamp(Math.max(holdPower, flickPower) + swipeBoost, 0.24, 1.04);
+
+    // Deeper z (closer to 0 = far baseline); exceeding 0.95 risks sailing long!
+    const targetZ = 0.34 - 0.305 * Math.min(0.95, power) - Math.max(0, power - 0.95) * 1.15;
+    const call = judgeLineCall(targetX, targetZ, false);
+    const b = s.ball;
+    const timingOffset = b ? (b.u - 0.92) * b.duration : 0;
+
+    return {
+      power,
+      targetX,
+      targetZ,
+      call,
+      releaseU: b ? b.u : 0,
+      timingOffset,
+    };
+  }
+
+  // === POINTER CONTROLS (Touch & Mouse) ===
+  public onPointerDown(id: number, x: number, y: number, viewportW: number, timeMs: number): void {
+    const s = this.state;
+    this.audio.unlock();
+    if (s.scene !== 'game' || s.paused || s.phase === 'point' || s.phase === 'await') return;
+    if (this.pointer || s.queuedSwing) return;
+
+    const foot = evaluateFootwork(s.playerX, s.nextEndX, s.racketId, s.heroId);
+    const planted = s.phase === 'receive' && foot.ready && (s.ball?.u ?? 0) > 0.38;
+    if (!planted) {
+      s.playerTargetX = clamp(((x / viewportW) - 0.5) * 2.75, -COURT_LIMIT_X, COURT_LIMIT_X);
+    }
+
+    this.pointer = {
+      id,
+      startX: x,
+      startY: y,
+      currX: x,
+      currY: y,
+      startTime: timeMs,
+      lastTime: timeMs,
+      upwardSpeed: 0,
+      swiping: false,
+      planted,
+    };
+    s.charging = true;
+    s.chargeStartClock = s.clock;
+    s.chargeLevel = 0.08;
+  }
+
+  public onPointerMove(id: number, x: number, y: number, viewportW: number, timeMs: number): void {
+    const s = this.state;
+    const ptr = this.pointer;
+    if (!ptr || ptr.id !== id || s.paused) return;
+
+    const dtMs = Math.max(10, timeMs - ptr.lastTime);
+    const dyUp = ptr.startY - y;
+
+    if (!ptr.swiping) {
+      if (dyUp >= 18 && s.phase === 'receive') {
+        ptr.swiping = true;
+      } else {
+        if (ptr.planted && Math.abs(x - ptr.startX) > 12) {
+          ptr.planted = false;
+        }
+        if (!ptr.planted) {
+          ptr.startX = x;
+          ptr.startY = y;
+          s.playerTargetX = clamp(((x / viewportW) - 0.5) * 2.75, -COURT_LIMIT_X, COURT_LIMIT_X);
+        }
+      }
+    }
+
+    if (ptr.swiping && ptr.currY > y) {
+      ptr.upwardSpeed = Math.max(ptr.upwardSpeed, ((ptr.currY - y) * 1000) / dtMs);
+    }
+    ptr.currX = x;
+    ptr.currY = y;
+    ptr.lastTime = timeMs;
+
+    if (ptr.swiping) {
+      s.aimPlan = this.computeAimPlan(x - ptr.startX, Math.max(0, dyUp), ptr.upwardSpeed, viewportW);
+    }
+  }
+
+  public onPointerUp(id: number, x: number, y: number, viewportW: number): void {
+    const s = this.state;
+    const ptr = this.pointer;
+    if (!ptr || ptr.id !== id) return;
+
+    const dx = x - ptr.startX;
+    const dy = Math.max(0, ptr.startY - y);
+    const wasSwiping = ptr.swiping || dy >= 28;
+    const speed = ptr.upwardSpeed;
+    this.pointer = null;
+    s.charging = false;
+    s.chargeLevel = 0;
+
+    if (!wasSwiping || dy < 28) {
+      if (ptr.swiping) {
+        this.showShotToast('上滑幅度太小，再往前推一点');
+      }
+      s.aimPlan = null;
+      return;
+    }
+
+    const b = s.ball;
+    if (s.phase !== 'receive' || !b) {
+      s.aimPlan = null;
+      return;
+    }
+
+    // Must wait until shortly before the ball bounces (prevents spamming early swings)
+    const earlyGate = Math.max(0.32, b.bounceU - 0.14);
+    if (b.u < earlyGate) {
+      s.aimPlan = null;
+      s.playerSwingAt = s.clock;
+      this.audio.play('swing', s.surfaceId);
+      this.showShotToast('挥拍太早！等球弹地时再松手上滑');
+      return;
+    }
+
+    const plan = this.computeAimPlan(dx, dy, speed, viewportW);
+    s.queuedSwing = plan;
+    s.aimPlan = null;
+    if (b.u >= 0.86) {
+      this.executePlayerContact(plan);
+    }
+  }
+
+  public clearGesture(): void {
+    this.pointer = null;
+    this.state.charging = false;
+    this.state.chargeLevel = 0;
+    this.state.aimPlan = null;
+    this.keys.left = false;
+    this.keys.right = false;
+    this.keys.charge = false;
+  }
+
+  // === BONUS KEYBOARD CONTROLS (Desktop ergonomics: A/D or Arrows + Space/W/Up) ===
+  public onKeyDown(code: string): void {
+    const s = this.state;
+    if (s.scene !== 'game' || s.paused) return;
+    this.audio.unlock();
+    if (code === 'ArrowLeft' || code === 'KeyA') this.keys.left = true;
+    if (code === 'ArrowRight' || code === 'KeyD') this.keys.right = true;
+    if ((code === 'Space' || code === 'ArrowUp' || code === 'KeyW') && !this.keys.charge) {
+      this.keys.charge = true;
+      this.keys.chargeStart = s.clock;
+      s.charging = true;
+      s.chargeStartClock = s.clock;
+    }
+  }
+
+  public onKeyUp(code: string): void {
+    const s = this.state;
+    if (code === 'ArrowLeft' || code === 'KeyA') this.keys.left = false;
+    if (code === 'ArrowRight' || code === 'KeyD') this.keys.right = false;
+    if ((code === 'Space' || code === 'ArrowUp' || code === 'KeyW') && this.keys.charge) {
+      this.keys.charge = false;
+      const held = s.clock - this.keys.chargeStart;
+      s.charging = false;
+      s.chargeLevel = 0;
+      const b = s.ball;
+      if (s.phase !== 'receive' || !b) return;
+      if (b.u < Math.max(0.32, b.bounceU - 0.14)) {
+        s.playerSwingAt = s.clock;
+        this.audio.play('swing', s.surfaceId);
+        this.showShotToast('挥拍太早！等球落地后再释放');
+        return;
+      }
+      const aimDir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+      const racket = RACKETS[s.racketId] ?? RACKETS[0];
+      const targetX = clamp(aimDir * 0.78 * racket.angleBonus, -0.96, 0.96);
+      const power = clamp(0.35 + 0.58 * clamp(held / 0.56), 0.34, 0.94);
+      const targetZ = 0.34 - 0.305 * power;
+      const plan: ShotPlan = {
+        power,
+        targetX,
+        targetZ,
+        call: judgeLineCall(targetX, targetZ, false),
+        releaseU: b.u,
+        timingOffset: (b.u - 0.92) * b.duration,
+      };
+      s.queuedSwing = plan;
+      if (b.u >= 0.86) {
+        this.executePlayerContact(plan);
+      }
+    }
+  }
+
+  private executePlayerContact(plan: ShotPlan): void {
+    const s = this.state;
+    const b = s.ball;
+    if (!b || !b.incoming) return;
+
+    const foot = evaluateFootwork(s.playerX, b.endX, s.racketId, s.heroId);
+    s.queuedSwing = null;
+    s.aimPlan = null;
+    s.charging = false;
+    s.chargeLevel = 0;
+
+    if (foot.tooFar) {
+      this.audio.play('swing', s.surfaceId);
+      s.playerSwingAt = s.clock;
+      s.playerSwingSide = foot.side;
+      this.awardPoint(false, '站位太远，未能触球');
+      return;
+    }
+
+    const res = evaluateStroke(plan, foot, s.heroId, s.racketId, s.surfaceId, b.endX);
+    s.playerSwingAt = s.clock;
+    s.playerSwingSide = foot.side;
+    s.playerSwingSweet = res.isSweet;
+    s.tutorialActive = false;
+
+    // Net tape check
+    if (res.clearance < 0) {
+      s.ball = {
+        incoming: false,
+        isServe: false,
+        startX: b.endX,
+        startH: b.endH,
+        bounceX: lerp(b.endX, plan.targetX, 0.5),
+        bounceZ: 0.5,
+        endX: lerp(b.endX, plan.targetX, 0.5),
+        endH: 0.3,
+        spin: 0,
+        arc: 0.35,
+        bounceU: 0.98,
+        u: 0,
+        duration: 0.42,
+        bounced: false,
+        netFault: true,
+        speedKmh: res.speedKmh,
+        sweetShot: false,
+        tierIndex: 0,
+      };
+      s.phase = 'flight';
+      this.audio.play('hit', s.surfaceId);
+      return;
+    }
+
+    // Valid struck shot!
+    s.rally++;
+    s.bestRally = Math.max(s.bestRally, s.rally);
+    s.topSpeed = Math.max(s.topSpeed, res.speedKmh);
+
+    if (res.isSweet) {
+      s.combo++;
+      s.perfectCount++;
+      s.peakCombo = Math.max(s.peakCombo, s.combo);
+      const tier = getComboTier(s.combo);
+      s.calloutTier = tier;
+      s.calloutText = tier.label;
+      s.calloutSub = `${res.speedKmh} km/h`;
+      s.calloutAge = 0;
+      s.hitStop = 0.085;
+      s.shake = 5.5;
+      s.flash = 0.16;
+      this.spawnParticles(b.endX, 1, b.endH, tier.color, 26);
+      this.audio.play(res.speedKmh >= 178 ? 'smash' : 'sweet', s.surfaceId);
+      this.audio.playComboTier(tier);
+      this.vibrate([18, 24, 14]);
+    } else {
+      s.combo = 0;
+      s.hitStop = 0.028;
+      s.shake = 1.8;
+      s.flash = 0.06;
+      this.spawnParticles(b.endX, 1, b.endH, '#88f4ff', 12);
+      this.audio.play('hit', s.surfaceId);
+      this.vibrate(10);
+    }
+
+    // Descriptive Chinese toast
+    const handPrefix = res.isBackhand ? '反手' : '正手';
+    const toast = res.placementLabel
+      ? `${handPrefix}${res.placementLabel} · ${res.speedKmh} km/h`
+      : res.isSweet
+        ? `${handPrefix}甜点！· ${res.speedKmh} km/h`
+        : foot.cramped
+          ? '贴身挡球'
+          : foot.stretch
+            ? '极限伸拍救球'
+            : `${handPrefix}回击 · ${res.speedKmh} km/h`;
+    this.showShotToast(toast);
+
+    const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
+    const bounceX = plan.targetX;
+    const bounceZ = plan.targetZ;
+    const endX = clamp(bounceX + (bounceX - b.endX) * 0.34, -1.35, 1.35);
+    const spin = clamp((bounceX - b.endX) * 0.14 * (RACKETS[s.racketId]?.angleBonus ?? 1), -0.24, 0.24);
+    const duration = clamp(1.36 - res.speedKmh * 0.0038, 0.56, 1.06) * (0.92 + surface.bounceSpeed * 0.08);
+    const arc = clamp(1.38 - plan.power * 0.45 + (surface.bounceHeight - 1) * 0.35, 0.72, 1.55);
+
+    s.ball = {
+      incoming: false,
+      isServe: false,
+      startX: b.endX,
+      startH: b.endH,
+      bounceX,
+      bounceZ,
+      endX,
+      endH: clamp(0.86 * surface.bounceHeight, 0.62, 1.25),
+      spin,
+      arc,
+      bounceU: clamp(0.66 - bounceZ * 0.22, 0.54, 0.74),
+      u: 0,
+      duration,
+      bounced: false,
+      netFault: false,
+      speedKmh: res.speedKmh,
+      sweetShot: res.isSweet,
+      tierIndex: res.isSweet ? Math.min(4, s.combo - 1) : 0,
+    };
+    s.phase = 'flight';
+    s.opponentTargetX = clamp(endX - Math.sign(endX - s.opponentX || 1) * 0.24, -COURT_LIMIT_X, COURT_LIMIT_X);
+
+    if (s.duelMode && !plan.call.out) {
+      this.duel?.send({
+        kind: 'shot',
+        point: s.pointsPlayed,
+        startX: b.endX,
+        bounceX,
+        bounceZ,
+        endX,
+        spin,
+        arc,
+        duration,
+        speedKmh: res.speedKmh,
+        sweet: res.isSweet,
+        tierIndex: s.ball.tierIndex,
+      });
+    }
+  }
+
+  private resolveCpuReturn(): void {
+    const s = this.state;
+    const b = s.ball;
+    if (!b || b.incoming) return;
+
+    const cpu = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
+    const dist = Math.abs(b.endX - s.opponentX);
+    const reachLimit = (0.48 + s.difficulty * 0.24) * cpu.speedStat;
+
+    // Can the AI reach this winner?
+    const pressure =
+      (b.sweetShot ? 0.16 : 0) +
+      (b.speedKmh > 165 ? 0.12 : 0) +
+      (Math.abs(b.bounceX) > 0.78 ? 0.14 : 0) +
+      Math.max(0, s.rally - 7) * 0.025;
+    if (dist > reachLimit || (dist > reachLimit * 0.76 && Math.random() < pressure)) {
+      s.opponentSwingAt = s.clock;
+      s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
+      this.audio.play('swing', s.surfaceId);
+      this.awardPoint(true, b.sweetShot ? '甜点制胜分！' : '大角度制胜分！');
+      return;
+    }
+
+    // AI strikes back!
+    s.opponentSwingAt = s.clock;
+    s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
+    this.audio.play('hit', s.surfaceId);
+    this.spawnParticles(b.endX, 0, b.endH, '#f5ff8a', 10);
+
+    // Occasional unforced error when stretched hard
+    const stretched = dist > reachLimit * 0.65;
+    if (stretched && Math.random() < 0.22 + (b.sweetShot ? 0.15 : 0)) {
+      const errX = clamp(b.endX + (Math.random() < 0.5 ? -0.4 : 0.4), -1.18, 1.18);
+      const errZ = 1.06;
+      s.lastLineCall = judgeLineCall(errX, errZ, true);
+      s.replayAge = 0;
+      this.awardPoint(true, `对手被调动，回球出${s.lastLineCall.lineName}`);
+      return;
+    }
+
+    // Pick strategic target opposite to player's current position
+    const openSide = s.playerX > 0.15 ? -1 : s.playerX < -0.15 ? 1 : Math.random() < 0.5 ? -1 : 1;
+    const spread = lerp(0.45, 0.88, s.difficulty);
+    const bounceX = clamp(openSide * (0.2 + Math.random() * spread), -0.92, 0.92);
+    const bounceZ = lerp(0.68, 0.91, Math.random() * 0.7 + s.difficulty * 0.3);
+    const endX = clamp(bounceX + (bounceX - b.endX) * 0.26, -1.04, 1.04);
+    const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
+    const speedKmh = Math.round(lerp(116, 166, s.difficulty * 0.7 + Math.random() * 0.3) * cpu.powerStat);
+    const duration = clamp(lerp(1.22, 0.84, s.difficulty) * (0.94 + surface.bounceSpeed * 0.06), 0.78, 1.24);
+
+    this.launchIncomingBall({
+      startX: b.endX,
+      bounceX,
+      bounceZ,
+      endX,
+      spin: (Math.random() - 0.5) * 0.16,
+      arc: lerp(1.05, 1.38, Math.random()),
+      duration,
+      speedKmh,
+      isServe: false,
+      sweetShot: false,
+      tierIndex: 0,
+    });
+  }
+
+  private awardPoint(playerWon: boolean, reason: string): void {
+    const s = this.state;
+    if (s.phase === 'point') return;
+
+    if (s.duelMode && !playerWon) {
+      this.duel?.send({ kind: 'lost', point: s.pointsPlayed, why: reason });
+    }
+
+    if (playerWon && s.advantage < 0) {
+      s.savedMatchPoints++;
+    }
+    s.pointsPlayed++;
+    if (playerWon) s.pointsWon++;
+    s.advantage += playerWon ? 1 : -1;
+    s.lastWon = playerWon;
+    s.pointReason = reason;
+    s.phase = 'point';
+    s.pointAge = 0;
+    s.ball = null;
+    s.combo = 0;
+    s.queuedSwing = null;
+    s.aimPlan = null;
+    s.charging = false;
+    s.chargeLevel = 0;
+    s.flash = 0.22;
+
+    if (Math.abs(s.advantage) >= 2) {
+      // Match over!
+      const matchWin = s.advantage > 0;
+      if (!s.duelMode) {
+        if (matchWin) {
+          this.stats.wins++;
+          this.stats.currentStreak++;
+          this.stats.bestStreak = Math.max(this.stats.bestStreak, this.stats.currentStreak);
+        } else {
+          this.stats.losses++;
+          this.stats.currentStreak = 0;
+        }
+        this.stats.bestRally = Math.max(this.stats.bestRally, s.bestRally);
+        this.stats.topSpeed = Math.max(this.stats.topSpeed, s.topSpeed);
+        this.stats.totalPerfects += s.perfectCount;
+        this.saveStats();
+      }
+      this.audio.play(matchWin ? 'win' : 'lose', s.surfaceId);
+    } else {
+      this.audio.play(playerWon ? 'point' : 'fault', s.surfaceId);
+    }
+  }
+
+  private spawnParticles(x: number, z: number, h: number, color: string, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = 55 + Math.random() * 190;
+      this.state.particles.push({
+        x,
+        z,
+        h,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        age: 0,
+        life: 0.24 + Math.random() * 0.28,
+        color,
+        size: 2.2 + Math.random() * 2.8,
+      });
+    }
+  }
+
+  private showShotToast(msg: string): void {
+    this.state.shotToast = msg;
+    this.state.shotToastAge = 1.65;
+  }
+
+  private vibrate(pattern: number | number[]): void {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(pattern);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // === MAIN FIXED-TIMESTEP SIMULATION UPDATE ===
+  public update(rawDt: number): void {
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    const s = this.state;
+    s.clock += dt;
+
+    if (s.scene !== 'game' || s.paused) return;
+
+    // Decay VFX & UI timers
+    s.shake = Math.max(0, s.shake - dt * 22);
+    s.flash = Math.max(0, s.flash - dt * 1.4);
+    s.calloutAge += dt;
+    s.replayAge += dt;
+    s.shotToastAge = Math.max(0, s.shotToastAge - dt);
+    this.stepAudioCooldown = Math.max(0, this.stepAudioCooldown - dt);
+
+    for (let i = s.particles.length - 1; i >= 0; i--) {
+      const p = s.particles[i];
+      p.age += dt;
+      if (p.age >= p.life) s.particles.splice(i, 1);
+    }
+    for (let i = s.trail.length - 1; i >= 0; i--) {
+      s.trail[i].age += dt;
+      if (s.trail[i].age > 0.34) s.trail.splice(i, 1);
+    }
+
+    // Hit-stop impact freeze frame for visceral punch!
+    if (s.hitStop > 0) {
+      s.hitStop = Math.max(0, s.hitStop - dt);
+      return;
+    }
+
+    // Keyboard lateral steering
+    if (this.keys.left || this.keys.right) {
+      const dir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+      s.playerTargetX = clamp(s.playerTargetX + dir * 2.4 * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
+    }
+
+    // Update charge gauge
+    if (s.charging) {
+      s.chargeLevel = clamp((s.clock - s.chargeStartClock) / 0.58);
+    }
+
+    // Smooth player footwork physics
+    const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
+    const maxPlayerSpeed = 2.85 * hero.speedStat;
+    const dxP = s.playerTargetX - s.playerX;
+    const stepP = Math.sign(dxP) * Math.min(Math.abs(dxP), maxPlayerSpeed * dt);
+    s.playerVelX = stepP / dt;
+    s.playerX += stepP;
+    if (Math.abs(s.playerVelX) > 1.35 && this.stepAudioCooldown <= 0) {
+      this.audio.play('steps', s.surfaceId);
+      this.stepAudioCooldown = 0.24;
+    }
+
+    // Smooth opponent movement physics
+    const opp = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
+    const maxOppSpeed = lerp(1.55, 2.55, s.difficulty) * opp.speedStat;
+    if (s.phase === 'receive') {
+      // Recover toward center while ball comes toward player
+      s.opponentTargetX = lerp(s.opponentTargetX, 0, dt * 1.4);
+    }
+    const dxO = s.opponentTargetX - s.opponentX;
+    const stepO = Math.sign(dxO) * Math.min(Math.abs(dxO), maxOppSpeed * dt);
+    s.opponentVelX = stepO / dt;
+    s.opponentX += stepO;
+
+    // Phase state machine
+    if (s.phase === 'toss') {
+      s.tossAge += dt;
+      if (s.tossAge >= 0.92) {
+        if (s.duelMode && s.serveByPlayer) {
+          this.launchDuelAutoServe();
+        } else {
+          this.launchCpuServe();
+        }
+      }
+      return;
+    }
+
+    if (s.phase === 'point') {
+      s.pointAge += dt;
+      const delay = Math.abs(s.advantage) >= 2 ? 1.85 : 1.55;
+      if (s.pointAge >= delay) {
+        if (Math.abs(s.advantage) >= 2) {
+          s.scene = 'result';
+          this.audio.setMusicState(false, s.holiday);
+          this.onStateEvent?.('scene');
+        } else {
+          this.beginPoint();
+        }
+      }
+      return;
+    }
+
+    if (s.phase === 'await') {
+      return;
+    }
+
+    // Ball flight simulation
+    const b = s.ball;
+    if (!b) return;
+
+    const prevU = b.u;
+    b.u += dt / b.duration;
+    const pos = sampleBallPosition(b, b.u);
+    s.trail.push({ x: pos.x, z: pos.z, h: pos.h, age: 0 });
+
+    // Trigger bounce sound & line check
+    if (!b.bounced && b.u >= b.bounceU) {
+      b.bounced = true;
+      if (b.netFault) {
+        this.audio.play('net', s.surfaceId);
+        this.spawnParticles(b.bounceX, 0.5, 0.9, '#ffffff', 14);
+        this.awardPoint(false, '回球下网');
+        return;
+      }
+      this.audio.play('bounce', s.surfaceId);
+      this.spawnParticles(b.bounceX, b.bounceZ, 0.04, '#f0f7d4', 8);
+
+      if (!b.incoming) {
+        const call = judgeLineCall(b.bounceX, b.bounceZ, false);
+        if (call.out || call.lineKiss) {
+          s.lastLineCall = call;
+          s.replayAge = 0;
+        }
+        if (call.out) {
+          this.awardPoint(false, `出${call.lineName} ${call.cm} cm`);
+          return;
+        }
+      }
+    }
+
+    // Trigger queued player swing right in contact zone
+    if (b.incoming && s.queuedSwing && prevU < 0.9 && b.u >= 0.9) {
+      this.executePlayerContact(s.queuedSwing);
+      return;
+    }
+
+    // Ball reaches baseline
+    if (b.u >= 1.0) {
+      if (b.incoming) {
+        if (s.queuedSwing) {
+          this.executePlayerContact(s.queuedSwing);
+        } else {
+          this.awardPoint(false, '错过回球时机');
+        }
+      } else {
+        if (s.duelMode) {
+          // Wait for remote peer to send their return or fault
+          s.phase = 'await';
+          s.ball = null;
+        } else {
+          this.resolveCpuReturn();
+        }
+      }
+    }
+  }
+}
