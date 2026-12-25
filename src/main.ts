@@ -108,10 +108,34 @@ window.addEventListener('pagehide', () => {
   if (engine.state.duelMode) engine.closeDuel();
 });
 
-// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge)
+// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge, ?ref=... for Referral, ?pay=return for Alipay/opcpay)
 const params = new URLSearchParams(window.location.search);
 const roomCode = params.get('room');
 const pkCode = params.get('pk');
+const refCode = params.get('ref');
+const payState = params.get('pay');
+
+if (refCode) {
+  const refMsg = engine.monetization.claimIncomingReferral(refCode);
+  if (refMsg) {
+    overlay.showToast(refMsg);
+  }
+}
+
+if (payState === 'return') {
+  engine.monetization.verifyPaymentReturn(params.get('order'), params.get('sku')).then((msg) => {
+    if (msg) {
+      overlay.showToast(msg);
+      overlay.render();
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('pay');
+      clean.searchParams.delete('order');
+      clean.searchParams.delete('sku');
+      window.history.replaceState({}, '', clean.toString());
+    }
+  });
+}
+
 if (roomCode && /^\d{4}$/.test(roomCode)) {
   engine.openDuelRoom(roomCode, false);
   overlay.activePanel = 'wait';
@@ -131,7 +155,7 @@ function loop(nowMs: number): void {
   const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
   lastFrameMs = nowMs;
   engine.update(dt);
-  renderer.render(ctx, viewportW, viewportH, engine.state, dt);
+  renderer.render(ctx, viewportW, viewportH, engine.state, dt, engine.monetization.wallet.isPro);
   requestAnimationFrame(loop);
 }
 

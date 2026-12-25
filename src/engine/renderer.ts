@@ -50,7 +50,8 @@ export class CourtRenderer {
     w: number,
     h: number,
     state: MatchState,
-    dt: number
+    dt: number,
+    isPro = false
   ): void {
     this.ferryPos = (this.ferryPos + dt * 0.011) % 1.2;
 
@@ -259,7 +260,7 @@ export class CourtRenderer {
     if (state.lastLineCall && state.replayAge < 2.1) {
       this.drawHawkEyePip(ctx, w, h, state);
     }
-    this.drawInGameHud(ctx, w, h, state, nearY);
+    this.drawInGameHud(ctx, w, h, state, nearY, isPro);
   }
 
   private drawSkyline(
@@ -1014,7 +1015,8 @@ export class CourtRenderer {
     w: number,
     h: number,
     state: MatchState,
-    nearY: number
+    nearY: number,
+    isPro = false
   ): void {
     const hero = PLAYERS[state.heroId] ?? PLAYERS[5];
     const opp = PLAYERS[state.holiday && !state.duelMode ? state.winterCpuId : state.cpuId] ?? PLAYERS[0];
@@ -1022,11 +1024,11 @@ export class CourtRenderer {
     // 1. Broadcast Scoreboard (top-left)
     const sbX = 18;
     const sbY = 18;
-    const sbW = 204;
+    const sbW = isPro ? 222 : 204;
     const sbH = 68;
     ctx.save();
     ctx.fillStyle = 'rgba(8, 19, 20, 0.82)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.strokeStyle = isPro ? 'rgba(255, 215, 102, 0.42)' : 'rgba(255, 255, 255, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.roundRect(sbX, sbY, sbW, sbH, 14);
@@ -1041,7 +1043,8 @@ export class CourtRenderer {
       name: string,
       score: string,
       serving: boolean,
-      highlight: boolean
+      highlight: boolean,
+      showProBadge = false
     ): void => {
       if (serving) {
         ctx.fillStyle = '#c8ff2e';
@@ -1055,19 +1058,36 @@ export class CourtRenderer {
       ctx.fillStyle = highlight ? '#ffffff' : 'rgba(230, 240, 242, 0.82)';
       ctx.fillText(name, sbX + 28, y);
 
+      if (showProBadge) {
+        const nameW = ctx.measureText(name).width;
+        const bx = sbX + 34 + nameW;
+        const by = y - 8;
+        ctx.fillStyle = 'rgba(255, 215, 102, 0.22)';
+        ctx.strokeStyle = 'rgba(255, 215, 102, 0.78)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, 34, 16, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '900 9.5px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#ffe285';
+        ctx.textAlign = 'center';
+        ctx.fillText('PRO', bx + 17, y + 0.5);
+      }
+
       ctx.font = '900 16px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'right';
       ctx.fillStyle = score === 'AD' || score === 'WIN' ? '#c8ff2e' : '#ffffff';
       ctx.fillText(score, sbX + sbW - 14, y);
     };
 
-    drawScoreRow(sbY + 22, opp.name, oppScore, !state.serveByPlayer, state.advantage < 0);
+    drawScoreRow(sbY + 22, opp.name, oppScore, !state.serveByPlayer, state.advantage < 0, false);
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.beginPath();
     ctx.moveTo(sbX + 12, sbY + 35);
     ctx.lineTo(sbX + sbW - 12, sbY + 35);
     ctx.stroke();
-    drawScoreRow(sbY + 49, hero.name, heroScore, state.serveByPlayer, state.advantage > 0);
+    drawScoreRow(sbY + 49, hero.name, heroScore, state.serveByPlayer, state.advantage > 0, isPro);
     ctx.restore();
 
     // 2. Rally Counter Pill (bottom-left)

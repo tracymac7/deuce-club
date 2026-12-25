@@ -7,6 +7,7 @@ import {
   isWinterEventWindow,
 } from '../data';
 import { CourtAudio } from './audio';
+import { MonetizationManager } from './monetization';
 import {
   DuelChannel,
   type DuelPacket,
@@ -44,6 +45,7 @@ export class MatchEngine {
   public readonly state: MatchState;
   public readonly stats: CareerStats;
   public readonly audio = new CourtAudio();
+  public readonly monetization = new MonetizationManager();
   public duel: DuelChannel | null = null;
   public duelTransport: DuelTransportState = 'connecting';
   public duelRematchLocal = false;
@@ -69,6 +71,10 @@ export class MatchEngine {
     this.stats = this.loadStats();
     const prefs = this.loadPrefs();
     const inChristmas = isWinterEventWindow();
+
+    if (!this.monetization.isRacketUnlocked(prefs.racketId)) {
+      prefs.racketId = 0;
+    }
 
     this.state = {
       scene: 'menu',
@@ -384,6 +390,7 @@ export class MatchEngine {
         });
         this.resetMatchState();
         this.beginPoint();
+        this.monetization.claimDuelConnectBonus();
         this.audio.setMusicState(true, s.holiday);
         this.onStateEvent?.('duel_ready');
       } else if (s.scene === 'game' && s.pointsPlayed === 0 && s.rally === 0) {
@@ -404,6 +411,7 @@ export class MatchEngine {
       s.duelWaitingPeer = false;
       this.resetMatchState();
       this.beginPoint();
+      this.monetization.claimDuelConnectBonus();
       this.audio.setMusicState(true, s.holiday);
       this.onStateEvent?.('duel_ready');
     } else if (pkt.kind === 'shot' && s.scene === 'game') {

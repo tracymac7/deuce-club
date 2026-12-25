@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "gen-code": "node scripts/gen-code.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

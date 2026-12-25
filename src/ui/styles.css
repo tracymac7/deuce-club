@@ -125,7 +125,166 @@ button {
 
 .top-actions {
   display: flex;
+  align-items: center;
   gap: 10px;
+}
+
+.energy-pill {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(9, 20, 19, 0.78);
+  border: 1px solid rgba(200, 255, 46, 0.42);
+  backdrop-filter: blur(12px);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #f4f8f7;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.energy-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--volt);
+  background: rgba(18, 38, 35, 0.92);
+}
+
+.energy-pill.pro {
+  border-color: rgba(255, 215, 102, 0.72);
+  background: linear-gradient(90deg, rgba(64, 48, 14, 0.85), rgba(24, 34, 24, 0.86));
+  color: #ffe285;
+}
+
+.energy-pill.empty {
+  border-color: rgba(255, 105, 97, 0.78);
+  color: #ff9c96;
+}
+
+.energy-pill-plus {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--volt);
+  color: #0b1815;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+/* Commercialization Pass / Paywall Modal */
+.wallet-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 14px;
+}
+
+.pass-section-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin: 14px 0 8px;
+}
+
+.sku-card {
+  padding: 14px 15px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 10px;
+}
+
+.sku-card.featured {
+  background: linear-gradient(135deg, rgba(200, 255, 46, 0.11), rgba(255, 210, 96, 0.07));
+  border-color: rgba(200, 255, 46, 0.52);
+}
+
+.sku-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.sku-name {
+  font-size: 16px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sku-price {
+  font-size: 20px;
+  font-weight: 950;
+  color: var(--volt);
+}
+
+.sku-perks {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 11px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sku-perks li::before {
+  content: '✓ ';
+  color: var(--volt);
+  font-weight: 800;
+}
+
+.redeem-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.redeem-input {
+  flex: 1;
+  height: 44px;
+  padding: 0 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(6, 15, 14, 0.72);
+  color: #ffffff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  outline: none;
+}
+
+.redeem-input:focus {
+  border-color: var(--volt);
+}
+
+.redeem-btn {
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  background: rgba(200, 255, 46, 0.16);
+  border: 1px solid rgba(200, 255, 46, 0.5);
+  color: var(--volt);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.redeem-btn:hover {
+  background: var(--volt);
+  color: #0b1815;
 }
 
 .icon-btn {
@@ -803,6 +962,25 @@ button {
 
 /* Mobile Responsive Adjustments */
 @media (max-width: 720px) {
+  .brand-name {
+    display: none;
+  }
+
+  .top-actions {
+    gap: 6px;
+  }
+
+  .energy-pill {
+    height: 36px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+
   .menu-cover-bg {
     object-position: 72% top;
   }

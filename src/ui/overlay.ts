@@ -1,3 +1,4 @@
+import { BILLING_CONFIG } from '../billing-config';
 import { PLAYERS, RACKETS, SURFACES, isWinterEventWindow } from '../data';
 import { generateRoomCode } from '../engine/multiplayer';
 import type { MatchEngine } from '../engine/match';
@@ -56,12 +57,19 @@ export class UIOverlay {
 
   public render(): void {
     const s = this.engine.state;
+    const m = this.engine.monetization;
     const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
     const activeOppId = s.holiday ? s.winterCpuId : s.cpuId;
     const opp = PLAYERS[activeOppId] ?? PLAYERS[0];
     const racket = RACKETS[s.racketId] ?? RACKETS[0];
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
-    const inChristmas = isWinterEventWindow();
+    const leftMatches = m.getTotalMatchesLeft();
+    const energyPillHtml = m.wallet.isPro
+      ? `<button class="energy-pill pro" data-act="open:pass" aria-label="CLUB PRO 会员">★ CLUB PRO · 无限</button>`
+      : `<button class="energy-pill ${leftMatches <= 0 ? 'empty' : ''}" data-act="open:pass" aria-label="剩余局数与福利">
+          <span>⚡ ${leftMatches} 局</span>
+          <span class="energy-pill-plus">+</span>
+        </button>`;
 
     let html = '';
 
@@ -76,6 +84,7 @@ export class UIOverlay {
             <span class="brand-name">TENNIS CLUB</span>
           </div>
           <div class="top-actions">
+            ${energyPillHtml}
             <button class="icon-btn" data-act="open:stats" aria-label="个人战绩" title="个人战绩">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M6 9H4a2 2 0 0 1-2-2V5h4m12 4h2a2 2 0 0 0 2-2V5h-4M6 4h12v7a6 6 0 0 1-12 0V4Zm6 13v4m-4 0h8"/>
@@ -202,10 +211,10 @@ export class UIOverlay {
       </div>`;
     }
 
-    if (s.scene === 'result') {
-      html += this.renderResultModal();
-    } else if (this.activePanel) {
+    if (this.activePanel) {
       html += this.renderModal(this.activePanel);
+    } else if (s.scene === 'result') {
+      html += this.renderResultModal();
     }
 
     this.root.innerHTML = html;
@@ -260,7 +269,16 @@ export class UIOverlay {
               ? `<button class="btn-primary" data-act="duel:rematch">${
                   this.engine.duelRematchLocal ? '等待对手确认再来一局…' : '再来一局'
                 }</button>`
-              : `<button class="btn-primary" data-act="start:again">再来一局</button>
+              : `<button class="btn-primary" data-act="start:again">再来一局${
+                  this.engine.monetization.wallet.isPro
+                    ? ''
+                    : `（剩 ${this.engine.monetization.getTotalMatchesLeft()} 局）`
+                }</button>
+                 <button class="btn-secondary" data-act="share:poster">保存战绩分享海报${
+                   this.engine.monetization.getShareQuotaLeftToday() > 0 && !this.engine.monetization.wallet.isPro
+                     ? '（领 +3 局）'
+                     : ''
+                 }</button>
                  <button class="btn-secondary" data-act="share:pk">复制好友 PK 挑战链接</button>`
           }
           <button class="btn-secondary" data-act="go:menu">返回俱乐部首页</button>
@@ -305,18 +323,26 @@ export class UIOverlay {
         <div class="modal-footnote">正手与反手由站位自动决定 · 罗杰与雪夜老人支持单手反拍动作</div>`;
     } else if (panel === 'racket') {
       title = '选择球拍';
-      body = `<div class="option-stack">${RACKETS.map(
-        (r) => `
-        <button class="option-row ${r.id === s.racketId ? 'active' : ''}" data-act="pick:racket:${r.id}">
+      const m = this.engine.monetization;
+      body = `<div class="option-stack">${RACKETS.map((r) => {
+        const unlocked = m.isRacketUnlocked(r.id);
+        return `
+        <button class="option-row ${r.id === s.racketId ? 'active' : ''}" data-act="${
+          unlocked ? `pick:racket:${r.id}` : 'open:pass'
+        }">
           <div class="swatch-box" style="background: radial-gradient(circle, ${r.colorHex}33, #0c1b1a);">
             ${RACKET_ICON_SVG(r.colorHex)}
           </div>
           <div class="option-main">
-            <div class="option-name">${r.name} <span class="option-pill">${r.tagline}</span></div>
+            <div class="option-name">${r.name} <span class="option-pill">${r.tagline}</span>${
+              unlocked
+                ? ''
+                : `<span class="option-pill" style="background:rgba(255,215,102,0.18);color:#ffe082;">🔒 分享或 Pro 解锁</span>`
+            }</div>
             <div class="option-desc">${r.detail}</div>
           </div>
-        </button>`
-      ).join('')}</div>`;
+        </button>`;
+      }).join('')}</div>`;
     } else if (panel === 'surface') {
       title = '选择球场';
       const winterRow = isWinterEventWindow()
@@ -503,6 +529,73 @@ export class UIOverlay {
             <button class="btn-secondary" data-act="start:again">重新开局</button>
             <button class="btn-secondary" data-act="go:menu">返回首页</button>
           </div>`;
+    } else if (panel === 'pass') {
+      const m = this.engine.monetization;
+      const w = m.wallet;
+      const shareLeft = m.getShareQuotaLeftToday();
+      title = w.isPro ? 'DEUCE CLUB PRO' : '获取畅玩局数 & 会员';
+      body = `
+        <div class="wallet-summary">
+          <div>
+            <div style="font-size:12px;color:var(--text-muted);">当前剩余单机额度</div>
+            <div style="font-size:22px;font-weight:900;color:${w.isPro ? '#ffe285' : 'var(--volt)'};">
+              ${w.isPro ? '★ 永久无限畅玩' : `${m.getTotalMatchesLeft()} 局`}
+            </div>
+          </div>
+          <div style="text-align:right;font-size:12px;color:var(--text-muted);line-height:1.5;">
+            ${
+              w.isPro
+                ? '全套高阶球拍已解锁<br/>专属 Pro 金标生效中'
+                : `今日免费剩余 ${w.dailyLeft} 局<br/>永久结余 ${w.bonusMatches} 局 · 邀请码 ${w.myRefCode}`
+            }
+          </div>
+        </div>
+
+        <div class="pass-section-title">免费裂变福利（零门槛）</div>
+        <div class="option-stack">
+          <button class="btn-primary" data-act="share:invite">
+            ${
+              w.isPro
+                ? `复制专属邀请链接（好友进场领 +${BILLING_CONFIG.referralWelcomeBonus} 局）`
+                : `邀请好友领 +${BILLING_CONFIG.shareBonusMatches} 局${
+                    shareLeft > 0 ? `（今日还可领 ${shareLeft} 次）` : '（解锁全套球拍）'
+                  }`
+            }
+          </button>
+          <button class="btn-secondary" data-act="share:poster">保存高清战绩分享海报（发朋友圈 / 微信群）</button>
+        </div>
+        <div class="modal-footnote" style="margin-top:8px;text-align:left;">
+          · 好友通过你的专属链接进来可获赠 +${BILLING_CONFIG.referralWelcomeBonus} 局并解锁全部球拍<br/>
+          · 点击首页「好友对战」拉人建房开打不扣次数，双方再送 +${BILLING_CONFIG.duelMatchBonus} 局
+        </div>
+
+        ${
+          w.isPro
+            ? ''
+            : `<div class="pass-section-title">轻量付费解锁（无自动续费）</div>
+               ${BILLING_CONFIG.products
+                 .map(
+                   (sku) => `
+                <div class="sku-card ${sku.id === 'club_pro' ? 'featured' : ''}">
+                  <div class="sku-head">
+                    <div class="sku-name">${sku.name} <span class="option-pill">${sku.badge}</span></div>
+                    <div class="sku-price">${sku.priceCny}</div>
+                  </div>
+                  <ul class="sku-perks">${sku.perks.map((p) => `<li>${p}</li>`).join('')}</ul>
+                  <button class="${sku.id === 'club_pro' ? 'btn-primary' : 'btn-secondary'}" style="width:100%;height:44px;font-size:14px;" data-act="buy:${sku.id}">
+                    ${sku.id === 'club_pro' ? `立即解锁永久 Pro（${sku.priceCny}）` : `购买畅玩能量包（${sku.priceCny}）`}
+                  </button>
+                </div>`
+                 )
+                 .join('')}`
+        }
+
+        <div class="pass-section-title">激活码 / 福利码兑换</div>
+        <div class="redeem-row">
+          <input id="redeem-code-input" class="redeem-input" type="text" placeholder="输入激活码（或体验码 XMAS2026）" autocomplete="off" />
+          <button class="redeem-btn" data-act="redeem:submit">兑换</button>
+        </div>
+        <div class="modal-footnote" style="margin-top:8px;">${BILLING_CONFIG.supportHint}</div>`;
     } else if (panel === 'pk' && s.rival) {
       title = '收到好友 PK 战书';
       const r = s.rival;
@@ -543,6 +636,14 @@ export class UIOverlay {
         this.handleAction(act);
       });
     });
+
+    const redeemInput = this.root.querySelector<HTMLInputElement>('#redeem-code-input');
+    redeemInput?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        this.handleAction('redeem:submit');
+      }
+    });
   }
 
   private handleAction(act: string): void {
@@ -573,21 +674,83 @@ export class UIOverlay {
       return;
     }
     if (act === 'start:solo') {
+      if (!e.monetization.consumeSoloMatch()) {
+        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.openPanel('pass');
+        return;
+      }
       this.activePanel = '';
       e.startSoloMatch(s.holiday);
       this.render();
       return;
     }
     if (act === 'start:winter') {
+      if (!e.monetization.consumeSoloMatch()) {
+        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.openPanel('pass');
+        return;
+      }
       this.activePanel = '';
       e.startSoloMatch(true);
       this.render();
       return;
     }
     if (act === 'start:again') {
+      if (!e.monetization.consumeSoloMatch()) {
+        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.openPanel('pass');
+        return;
+      }
       this.activePanel = '';
       e.startSoloMatch(s.holiday);
       this.render();
+      return;
+    }
+    if (act === 'share:invite') {
+      const text = e.monetization.buildInviteCopyText(e.stats);
+      const reward = e.monetization.claimShareReward();
+      this.copyText(text, reward.message);
+      this.render();
+      return;
+    }
+    if (act === 'share:poster') {
+      this.showToast('正在生成高清战绩分享海报…');
+      e.monetization.downloadSharePoster(s, e.stats).then((ok) => {
+        if (ok) {
+          const reward = e.monetization.claimShareReward();
+          this.showToast(
+            reward.grantedMatches > 0
+              ? `海报已保存！获赠 +${reward.grantedMatches} 局畅玩能量`
+              : '战绩海报已保存至本地，快发给微信好友吧！'
+          );
+          this.render();
+        } else {
+          this.showToast('海报生成失败，请改用复制邀请链接分享');
+        }
+      });
+      return;
+    }
+    if (act.startsWith('buy:')) {
+      const skuId = act.slice(4);
+      const sku = BILLING_CONFIG.products.find((p) => p.id === skuId);
+      if (!sku) return;
+      e.monetization.startCheckout(sku).then((res) => {
+        if (res.mode === 'redirect' && res.url) {
+          window.open(res.url, '_blank');
+          this.showToast('已打开收款页面，付款后返回输入激活码或自动核销');
+        } else if (res.message) {
+          this.showToast(res.message);
+        }
+      });
+      return;
+    }
+    if (act === 'redeem:submit') {
+      const input = this.root.querySelector<HTMLInputElement>('#redeem-code-input');
+      const res = e.monetization.redeemActivationCode(input?.value || '');
+      this.showToast(res.message);
+      if (res.ok) {
+        this.render();
+      }
       return;
     }
     if (act === 'share:pk') {
