@@ -212,7 +212,9 @@ export interface MatchState {
   opponentVelX: number;
   opponentSide: -1 | 1;
   opponentSwingAt: number;
+  opponentServedAt: number;
   playerSwingAt: number;
+  playerServedAt: number;
   playerSwingSide: -1 | 1;
   playerSwingSweet: boolean;
 

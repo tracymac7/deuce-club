@@ -90,7 +90,9 @@ export class MatchEngine {
       opponentVelX: 0,
       opponentSide: 1,
       opponentSwingAt: -10,
+      opponentServedAt: -10,
       playerSwingAt: -10,
+      playerServedAt: -10,
       playerSwingSide: 1,
       playerSwingSweet: false,
 
@@ -467,6 +469,7 @@ export class MatchEngine {
 
     s.opponentX = startX;
     s.opponentSwingAt = s.clock;
+    s.opponentServedAt = s.clock;
     s.opponentSide = 1;
     this.audio.play('serve', s.surfaceId);
 
@@ -497,6 +500,7 @@ export class MatchEngine {
 
     s.playerX = startX;
     s.playerSwingAt = s.clock;
+    s.playerServedAt = s.clock;
     s.playerSwingSide = 1;
     s.playerSwingSweet = false;
     this.audio.play('serve', s.surfaceId);

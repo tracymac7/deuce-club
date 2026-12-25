@@ -112,27 +112,53 @@ export class CourtRenderer {
       this.drawAimPreview(ctx, state, project);
     }
 
-    // 6. Far Player + Ground Shadow (always behind net)
+    // 6. Far Player + Real Articulated Skeletal Shadow (always behind net)
     const farBase = project(state.opponentX, 0.0, 0);
-    const oppScale = (nearHalfW / 430) * farBase.k * 1.15;
-    this.drawGroundShadow(ctx, farBase.x, farBase.y + 2, 40 * oppScale, 11 * oppScale, 0.34);
+    const cmUnit = nearHalfW / 378;
+    const oppScale = cmUnit * farBase.k;
+    const isSunny = state.surfaceId !== 0 && !state.holiday;
 
-    const oppServePhase =
-      state.phase === 'toss' && !state.serveByPlayer ? clamp(state.tossAge / 0.92, 0, 1) : -1;
+    // Continuous serve & pre-contact timeline for far opponent
+    const sinceOppServe = state.clock - state.opponentServedAt;
+    const sinceOppSwing = state.clock - state.opponentSwingAt;
+    let oppServeTime = -1;
+    if (state.phase === 'toss' && !state.serveByPlayer) {
+      oppServeTime = clamp(state.tossAge / 0.92, 0, 1.0);
+    } else if (sinceOppServe >= 0 && sinceOppServe < 0.78) {
+      oppServeTime = 1.0 + sinceOppServe;
+    }
+
+    let oppStrokeDt = 2.0;
+    let oppStrokeSide = state.opponentSide;
+    let oppContactOffsetCm = 76;
+    let oppContactHeightCm = 94;
+    if (state.phase === 'flight' && state.ball && !state.ball.incoming) {
+      oppStrokeDt = (state.ball.u - 1.0) * state.ball.duration;
+      oppStrokeSide = state.ball.endX >= state.opponentX ? 1 : -1;
+      oppContactOffsetCm = (state.ball.endX - state.opponentX) * 378;
+      oppContactHeightCm = state.ball.endH * 100;
+    } else if (sinceOppSwing >= 0 && sinceOppSwing < 0.78 && oppServeTime < 0) {
+      oppStrokeDt = sinceOppSwing;
+    }
+
     this.rasterizer.draw(ctx, {
       x: farBase.x,
-      y: farBase.y + 4 * oppScale,
+      y: farBase.y + 3 * oppScale,
       scale: oppScale,
       playerId: state.holiday && !state.duelMode ? state.winterCpuId : state.cpuId,
       racketId: (state.cpuId + 1) % 3,
       isFar: true,
       holiday: state.holiday,
+      sunny: isSunny,
       velX: state.opponentVelX,
-      swingSide: state.opponentSide,
-      swingAge: state.clock - state.opponentSwingAt,
-      chargeLevel: 0,
-      servePhase: oppServePhase,
+      strokeSide: oppStrokeSide,
+      strokeDt: oppStrokeDt,
+      chargeWind: 0,
+      serveTime: oppServeTime,
+      contactOffsetCm: oppContactOffsetCm,
+      contactHeightCm: oppContactHeightCm,
       clock: state.clock,
+      pointIndex: state.pointsPlayed,
     });
 
     // If ball is on the far side of the net (z < 0.5), draw ball before net so net occludes cleanly!
@@ -154,21 +180,42 @@ export class CourtRenderer {
       const t = clamp(state.tossAge / 0.92, 0, 1);
       const tossX = state.serveByPlayer ? state.playerX : state.opponentX;
       const tossZ = state.serveByPlayer ? 0.98 : 0.02;
-      const tossH = 1.1 + Math.sin(t * Math.PI) * 1.65;
+      const tossH = 1.15 + Math.sin(t * Math.PI) * 1.65;
       const tp = project(tossX, tossZ, tossH);
       this.drawTennisBall(ctx, tp.x, tp.y, Math.max(4.5, 9.5 * tp.k), false, '#d9ff3b');
     }
 
-    // 8. Near Player + Ground Shadow
+    // 8. Near Player + Real Articulated Skeletal Shadow
     const nearBase = project(state.playerX, 1.0, 0);
-    const heroScale = (nearHalfW / 430) * nearBase.k * 1.32;
-    this.drawGroundShadow(ctx, nearBase.x - 16 * heroScale, nearBase.y + 4, 54 * heroScale, 14 * heroScale, 0.42);
-
+    const heroScale = cmUnit * nearBase.k;
     const footState = evaluateFootwork(state.playerX, state.nextEndX, state.racketId, state.heroId);
-    const activeSide: -1 | 1 =
-      state.clock - state.playerSwingAt < 0.45 ? state.playerSwingSide : footState.side;
-    const heroServePhase =
-      state.phase === 'toss' && state.serveByPlayer ? clamp(state.tossAge / 0.92, 0, 1) : -1;
+
+    const sinceHeroServe = state.clock - state.playerServedAt;
+    const sinceHeroSwing = state.clock - state.playerSwingAt;
+    let heroServeTime = -1;
+    if (state.phase === 'toss' && state.serveByPlayer) {
+      heroServeTime = clamp(state.tossAge / 0.92, 0, 1.0);
+    } else if (sinceHeroServe >= 0 && sinceHeroServe < 0.78) {
+      heroServeTime = 1.0 + sinceHeroServe;
+    }
+
+    let heroStrokeDt = 2.0;
+    let heroStrokeSide: -1 | 1 = footState.side;
+    let heroContactOffsetCm = 80;
+    let heroContactHeightCm = 94;
+    if (sinceHeroSwing >= 0 && sinceHeroSwing < 0.78 && heroServeTime < 0) {
+      heroStrokeDt = sinceHeroSwing;
+      heroStrokeSide = state.playerSwingSide;
+    } else if (state.phase === 'receive' && state.ball && state.ball.incoming) {
+      // Continuous pre-contact timeline: player split-steps, turns, coils, and drops racket BEFORE ball arrives!
+      heroStrokeDt = (state.ball.u - 1.0) * state.ball.duration;
+      heroStrokeSide = footState.side;
+      heroContactOffsetCm = (state.ball.endX - state.playerX) * 378;
+      heroContactHeightCm = state.ball.endH * 100;
+    } else if (state.charging) {
+      heroStrokeDt = -0.36;
+      heroStrokeSide = footState.side;
+    }
 
     this.rasterizer.draw(ctx, {
       x: nearBase.x,
@@ -178,12 +225,16 @@ export class CourtRenderer {
       racketId: state.racketId,
       isFar: false,
       holiday: state.holiday,
+      sunny: isSunny,
       velX: state.playerVelX,
-      swingSide: activeSide,
-      swingAge: state.clock - state.playerSwingAt,
-      chargeLevel: state.charging ? state.chargeLevel : 0,
-      servePhase: heroServePhase,
+      strokeSide: heroStrokeSide,
+      strokeDt: heroStrokeDt,
+      chargeWind: state.charging ? clamp(state.chargeLevel * 1.15, 0, 1) : 0,
+      serveTime: heroServeTime,
+      contactOffsetCm: heroContactOffsetCm,
+      contactHeightCm: heroContactHeightCm,
       clock: state.clock,
+      pointIndex: state.pointsPlayed,
     });
 
     // 9. Particles (sparks & dust)
