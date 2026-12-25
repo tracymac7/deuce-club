@@ -175,11 +175,12 @@ button {
   line-height: 1;
 }
 
-/* Commercialization Pass / Paywall Modal */
+/* Redemption Modal */
 .wallet-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 13px 16px;
   border-radius: 15px;
   background: rgba(255, 255, 255, 0.05);
@@ -187,78 +188,19 @@ button {
   margin-bottom: 14px;
 }
 
-.pass-section-title {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  margin: 14px 0 8px;
-}
-
-.sku-card {
-  padding: 14px 15px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1.5px solid rgba(255, 255, 255, 0.12);
-  margin-bottom: 10px;
-}
-
-.sku-card.featured {
-  background: linear-gradient(135deg, rgba(200, 255, 46, 0.11), rgba(255, 210, 96, 0.07));
-  border-color: rgba(200, 255, 46, 0.52);
-}
-
-.sku-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.sku-name {
-  font-size: 16px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sku-price {
-  font-size: 20px;
-  font-weight: 950;
-  color: var(--volt);
-}
-
-.sku-perks {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 11px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.sku-perks li::before {
-  content: '✓ ';
-  color: var(--volt);
-  font-weight: 800;
-}
-
 .redeem-row {
   display: flex;
   gap: 8px;
-  margin-top: 8px;
 }
 
 .redeem-input {
   flex: 1;
-  height: 44px;
-  padding: 0 13px;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(6, 15, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(6, 15, 14, 0.78);
   color: #ffffff;
   font: inherit;
   font-size: 14px;
@@ -272,114 +214,28 @@ button {
 }
 
 .redeem-btn {
-  height: 44px;
-  padding: 0 18px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 46px;
+  padding: 0 22px;
   border-radius: 12px;
-  background: rgba(200, 255, 46, 0.16);
-  border: 1px solid rgba(200, 255, 46, 0.5);
-  color: var(--volt);
-  font-size: 14px;
-  font-weight: 800;
+  background: var(--volt);
+  color: #0b1815;
+  font-size: 15px;
+  font-weight: 900;
+  transition: transform 0.14s ease, filter 0.14s ease;
 }
 
 .redeem-btn:hover {
-  background: var(--volt);
-  color: #0b1815;
+  transform: translateY(-1px);
+  filter: brightness(1.06);
 }
 
-/* Inline Share Confirmation Card (instant feedback inside modal) */
-.share-success-card {
-  margin-top: 10px;
-  padding: 13px 14px;
-  border-radius: 15px;
-  background: rgba(200, 255, 46, 0.11);
-  border: 1.5px solid rgba(200, 255, 46, 0.52);
-  animation: fadeIn 0.16s ease;
-}
-
-.share-success-title {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: var(--volt);
-  margin-bottom: 8px;
-}
-
-.share-link-row {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.share-link-input {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  padding: 0 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(6, 15, 14, 0.8);
-  color: #eef6f7;
-  font-size: 12px;
-  font-weight: 600;
-  outline: none;
-}
-
-.share-mini-btn {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.share-mini-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.share-quick-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* QR Poster Preview Modal */
-.poster-reward-banner {
+.redeem-feedback {
+  margin-top: 12px;
   padding: 10px 13px;
   border-radius: 12px;
-  background: rgba(200, 255, 46, 0.14);
-  border: 1px solid rgba(200, 255, 46, 0.48);
-  color: var(--volt);
   font-size: 13px;
-  font-weight: 800;
-  text-align: center;
-  margin-bottom: 12px;
-}
-
-.poster-preview-wrap {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 12px;
-}
-
-.poster-preview-img {
-  width: min(290px, 100%);
-  height: auto;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-  display: block;
-}
-
-/* Inline Redemption Feedback Banner */
-.redeem-feedback {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  font-size: 12.5px;
   font-weight: 700;
   line-height: 1.45;
   animation: fadeIn 0.16s ease;

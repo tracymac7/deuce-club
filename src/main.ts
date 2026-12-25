@@ -108,18 +108,10 @@ window.addEventListener('pagehide', () => {
   if (engine.state.duelMode) engine.closeDuel();
 });
 
-// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge, ?ref=... for Referral)
+// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge)
 const params = new URLSearchParams(window.location.search);
 const roomCode = params.get('room');
 const pkCode = params.get('pk');
-const refCode = params.get('ref');
-
-if (refCode) {
-  const refMsg = engine.monetization.claimIncomingReferral(refCode);
-  if (refMsg) {
-    overlay.showToast(refMsg);
-  }
-}
 
 if (roomCode && /^\d{4}$/.test(roomCode)) {
   engine.openDuelRoom(roomCode, false);

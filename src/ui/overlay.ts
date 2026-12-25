@@ -1,8 +1,6 @@
-import { BILLING_CONFIG } from '../billing-config';
 import { PLAYERS, RACKETS, SURFACES, isWinterEventWindow } from '../data';
 import { generateRoomCode } from '../engine/multiplayer';
 import type { MatchEngine } from '../engine/match';
-import type { RenderedPoster } from '../engine/monetization';
 import type { PanelId } from '../types';
 
 const TENNIS_BALL_SVG = `<svg class="brand-ball" viewBox="0 0 64 64" fill="none">
@@ -16,22 +14,6 @@ const RACKET_ICON_SVG = (color: string) => `<svg width="34" height="34" viewBox=
   <line x1="15" y1="25" x2="7" y2="35" stroke="#e4eef2" stroke-width="3.4" stroke-linecap="round"/>
 </svg>`;
 
-interface ShareFeedbackState {
-  grantedMatches: number;
-  unlockedRackets: boolean;
-  message: string;
-  inviteUrl: string;
-  copyText: string;
-  copiedOk: boolean;
-}
-
-interface PosterModalState {
-  poster: RenderedPoster;
-  objectUrl: string | null;
-  rewardText: string;
-  returnToPanel: PanelId;
-}
-
 interface RedeemFeedbackState {
   ok: boolean;
   message: string;
@@ -44,9 +26,7 @@ export class UIOverlay {
   private engine: MatchEngine;
   public activePanel: PanelId = '';
   private joinDigits = '';
-  private shareFeedback: ShareFeedbackState | null = null;
   private redeemFeedback: RedeemFeedbackState | null = null;
-  private posterState: PosterModalState | null = null;
 
   constructor(root: HTMLElement, toastEl: HTMLElement, engine: MatchEngine) {
     this.root = root;
@@ -64,15 +44,9 @@ export class UIOverlay {
   }
 
   public openPanel(panel: PanelId): void {
-    if (this.activePanel === 'poster' && panel !== 'poster') {
-      this.revokePosterObjectUrl();
-    }
     this.activePanel = panel;
     if (panel === 'join') this.joinDigits = '';
-    if (panel === 'pass') {
-      this.shareFeedback = null;
-      this.redeemFeedback = null;
-    }
+    if (panel === 'pass') this.redeemFeedback = null;
     this.render();
   }
 
@@ -83,23 +57,8 @@ export class UIOverlay {
     if (this.activePanel === 'wait') {
       this.engine.closeDuel();
     }
-    if (this.activePanel === 'poster') {
-      const back = this.posterState?.returnToPanel || '';
-      this.revokePosterObjectUrl();
-      this.posterState = null;
-      this.activePanel = back;
-      this.render();
-      return;
-    }
     this.activePanel = '';
     this.render();
-  }
-
-  private revokePosterObjectUrl(): void {
-    if (this.posterState?.objectUrl) {
-      URL.revokeObjectURL(this.posterState.objectUrl);
-      this.posterState.objectUrl = null;
-    }
   }
 
   public render(): void {
@@ -321,11 +280,6 @@ export class UIOverlay {
                     ? ''
                     : `（剩 ${this.engine.monetization.getTotalMatchesLeft()} 局）`
                 }</button>
-                 <button class="btn-secondary" data-act="share:poster">生成战绩分享海报${
-                   this.engine.monetization.getShareQuotaLeftToday() > 0 && !this.engine.monetization.wallet.isPro
-                     ? '（领 +3 局）'
-                     : ''
-                 }</button>
                  <button class="btn-secondary" data-act="share:pk">复制好友 PK 挑战链接</button>`
           }
           <button class="btn-secondary" data-act="go:menu">返回俱乐部首页</button>
@@ -384,7 +338,7 @@ export class UIOverlay {
             <div class="option-name">${r.name} <span class="option-pill">${r.tagline}</span>${
               unlocked
                 ? ''
-                : `<span class="option-pill" style="background:rgba(255,215,102,0.18);color:#ffe082;">🔒 分享或兑换码解锁</span>`
+                : `<span class="option-pill" style="background:rgba(255,215,102,0.18);color:#ffe082;">🔒 兑换码解锁</span>`
             }</div>
             <div class="option-desc">${r.detail}</div>
           </div>
@@ -579,111 +533,32 @@ export class UIOverlay {
     } else if (panel === 'pass') {
       const m = this.engine.monetization;
       const w = m.wallet;
-      const shareLeft = m.getShareQuotaLeftToday();
-      const fb = this.shareFeedback;
       const rfb = this.redeemFeedback;
-      const shareFeedbackHtml = fb
-        ? `<div class="share-success-card">
-            <div class="share-success-title">✓ ${fb.message}</div>
-            <div class="share-link-row">
-              <input id="invite-link-field" class="share-link-input" type="text" readonly value="${fb.inviteUrl}" />
-              <button class="share-mini-btn" data-act="share:recopy">${fb.copiedOk ? '已复制' : '复制文案'}</button>
-            </div>
-            <div class="share-quick-actions">
-              ${
-                m.canNativeShareLink()
-                  ? `<button class="share-mini-btn" data-act="share:native">打开系统分享</button>`
-                  : ''
-              }
-              <button class="share-mini-btn" data-act="open:racket">去选高阶球拍 ›</button>
-            </div>
-            <div style="margin-top:7px;font-size:11.5px;color:var(--text-muted);">
-              把链接粘贴发给微信好友，好友进场可免费领 +${BILLING_CONFIG.referralWelcomeBonus} 局并解锁全套球拍
-            </div>
-          </div>`
-        : '';
-
       const redeemFeedbackHtml = rfb
         ? `<div class="redeem-feedback ${rfb.ok ? 'ok' : 'err'}" role="status" aria-live="polite">
             ${rfb.ok ? '✓ ' : '⚠ '}${rfb.message}
           </div>`
         : '';
 
-      title = w.isPro ? 'DEUCE CLUB PRO' : '获取畅玩局数 & 兑换码解锁';
+      title = w.isPro ? 'CLUB PRO' : '兑换码';
       body = `
         <div class="wallet-summary">
           <div>
-            <div style="font-size:12px;color:var(--text-muted);">当前剩余单机额度</div>
-            <div style="font-size:22px;font-weight:900;color:${w.isPro ? '#ffe285' : 'var(--volt)'};">
-              ${w.isPro ? '★ 永久无限畅玩' : `${m.getTotalMatchesLeft()} 局`}
+            <div style="font-size:12px;color:var(--text-muted);">剩余局数</div>
+            <div style="font-size:24px;font-weight:900;color:${w.isPro ? '#ffe285' : 'var(--volt)'};">
+              ${w.isPro ? '★ 无限' : `${m.getTotalMatchesLeft()} 局`}
             </div>
           </div>
-          <div style="text-align:right;font-size:12px;color:var(--text-muted);line-height:1.5;">
-            ${
-              w.isPro
-                ? '全套高阶球拍已解锁<br/>专属 Pro 金标生效中'
-                : `今日免费剩余 ${w.dailyLeft} 局<br/>永久结余 ${w.bonusMatches} 局 · 邀请码 ${w.myRefCode}`
-            }
+          <div style="text-align:right;font-size:12px;color:var(--text-muted);">
+            ${w.isPro ? '永久无限畅玩' : `今日免费 ${w.dailyLeft} 局`}
           </div>
         </div>
 
-        <div class="pass-section-title">免费分享解锁（立即生效）</div>
-        <div class="option-stack">
-          <button class="btn-primary" data-act="share:invite">
-            ${
-              w.isPro
-                ? `获取专属邀请链接（好友进场领 +${BILLING_CONFIG.referralWelcomeBonus} 局）`
-                : `分享邀请领 +${BILLING_CONFIG.shareBonusMatches} 局并解锁球拍${
-                    shareLeft > 0 ? `（今日剩 ${shareLeft} 次）` : ''
-                  }`
-            }
-          </button>
-          <button class="btn-secondary" data-act="share:poster">生成二维码战绩海报（可长按发朋友圈 / 微信群）</button>
+        <div class="redeem-row">
+          <input id="redeem-code-input" class="redeem-input" type="text" placeholder="请输入兑换码" autocomplete="off" />
+          <button class="redeem-btn" data-act="redeem:submit">兑换</button>
         </div>
-        ${shareFeedbackHtml}
-
-        <div class="pass-section-title">兑换码解锁</div>
-        <div class="sku-card ${w.isPro ? '' : 'featured'}">
-          <div class="sku-head">
-            <div class="sku-name">
-              ${w.isPro ? '★ 已解锁 CLUB PRO' : '输入兑换码解锁 Pro / 局数'}
-              ${w.isPro ? '' : '<span class="option-pill">输入即刻生效</span>'}
-            </div>
-          </div>
-          ${
-            w.isPro
-              ? ''
-              : `<ul class="sku-perks">${BILLING_CONFIG.proPerks.map((p) => `<li>${p}</li>`).join('')}</ul>`
-          }
-          <div class="redeem-row" style="margin-top:4px;">
-            <input id="redeem-code-input" class="redeem-input" type="text" placeholder="输入兑换码或体验码 XMAS2026" autocomplete="off" />
-            <button class="redeem-btn" data-act="redeem:submit">立即兑换</button>
-          </div>
-          ${redeemFeedbackHtml}
-          <div class="modal-footnote" style="margin-top:10px;text-align:left;">${BILLING_CONFIG.redeemHint}</div>
-        </div>`;
-    } else if (panel === 'poster' && this.posterState) {
-      const ps = this.posterState;
-      const href = ps.objectUrl || ps.poster.dataUrl;
-      const canFileShare = this.engine.monetization.canNativeShareFile(ps.poster.blob, ps.poster.filename);
-      title = '高清战绩分享海报';
-      body = `
-        <div class="poster-reward-banner">✓ ${ps.rewardText}</div>
-        <div class="poster-preview-wrap">
-          <img class="poster-preview-img" src="${href}" alt="DEUCE CLUB 战绩分享海报（含微信邀请二维码）" />
-        </div>
-        <div class="option-stack">
-          <a class="btn-primary" href="${href}" download="${ps.poster.filename}" style="text-decoration:none;">
-            保存高清海报到本地 / 相册
-          </a>
-          ${
-            canFileShare
-              ? `<button class="btn-secondary" data-act="poster:native">打开系统分享图片</button>`
-              : ''
-          }
-          <button class="btn-secondary" data-act="poster:copy">复制附带邀请文案</button>
-        </div>
-        <div class="modal-footnote">手机或微信内可直接长按上方海报保存到相册，好友扫码即领 +${BILLING_CONFIG.referralWelcomeBonus} 局福利</div>`;
+        ${redeemFeedbackHtml}`;
     } else if (panel === 'pk' && s.rival) {
       title = '收到好友 PK 战书';
       const r = s.rival;
@@ -725,11 +600,6 @@ export class UIOverlay {
       });
     });
 
-    const inviteField = this.root.querySelector<HTMLInputElement>('#invite-link-field');
-    inviteField?.addEventListener('click', () => {
-      inviteField.select();
-    });
-
     const redeemInput = this.root.querySelector<HTMLInputElement>('#redeem-code-input');
     redeemInput?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
@@ -768,7 +638,7 @@ export class UIOverlay {
     }
     if (act === 'start:solo') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，分享好友立领 +3 局或输入兑换码解锁无限畅玩！');
+        this.showToast('今日免费局数已用完，请输入兑换码');
         this.openPanel('pass');
         return;
       }
@@ -779,7 +649,7 @@ export class UIOverlay {
     }
     if (act === 'start:winter') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，分享好友立领 +3 局或输入兑换码解锁无限畅玩！');
+        this.showToast('今日免费局数已用完，请输入兑换码');
         this.openPanel('pass');
         return;
       }
@@ -790,103 +660,13 @@ export class UIOverlay {
     }
     if (act === 'start:again') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，分享好友立领 +3 局或输入兑换码解锁无限畅玩！');
+        this.showToast('今日免费局数已用完，请输入兑换码');
         this.openPanel('pass');
         return;
       }
       this.activePanel = '';
       e.startSoloMatch(s.holiday);
       this.render();
-      return;
-    }
-
-    if (act === 'share:invite') {
-      const inviteUrl = e.monetization.getInviteUrl();
-      const copyText = e.monetization.buildInviteCopyText(e.stats);
-      const reward = e.monetization.claimShareReward();
-      this.shareFeedback = {
-        grantedMatches: reward.grantedMatches,
-        unlockedRackets: reward.unlockedRackets,
-        message: reward.message,
-        inviteUrl,
-        copyText,
-        copiedOk: false,
-      };
-      this.render();
-      this.copyText(copyText, reward.message, (ok) => {
-        if (this.shareFeedback) {
-          this.shareFeedback.copiedOk = ok;
-          if (this.activePanel === 'pass') this.render();
-        }
-      });
-      return;
-    }
-    if (act === 'share:recopy') {
-      const copyText = this.shareFeedback?.copyText || e.monetization.buildInviteCopyText(e.stats);
-      this.copyText(copyText, '邀请文案已复制，快粘贴发给微信好友吧！', (ok) => {
-        if (this.shareFeedback) {
-          this.shareFeedback.copiedOk = ok;
-          if (this.activePanel === 'pass') this.render();
-        }
-      });
-      return;
-    }
-    if (act === 'share:native') {
-      const inviteUrl = e.monetization.getInviteUrl();
-      const copyText = e.monetization.buildInviteCopyText(e.stats);
-      if (typeof navigator.share === 'function') {
-        navigator
-          .share({ title: 'DEUCE CLUB · 决胜两分网球', text: copyText, url: inviteUrl })
-          .catch(() => {
-            this.copyText(copyText, '已复制邀请文案，可直接粘贴到微信发送！');
-          });
-      }
-      return;
-    }
-
-    if (act === 'share:poster') {
-      const returnPanel = this.activePanel;
-      this.showToast('正在生成高清二维码战绩海报…');
-      e.monetization.renderSharePoster(s, e.stats).then((poster) => {
-        if (!poster) {
-          this.showToast('海报生成失败，请改用上方分享邀请链接');
-          return;
-        }
-        const reward = e.monetization.claimShareReward();
-        this.revokePosterObjectUrl();
-        const objectUrl = poster.blob ? URL.createObjectURL(poster.blob) : null;
-        this.posterState = {
-          poster,
-          objectUrl,
-          rewardText:
-            reward.grantedMatches > 0
-              ? `海报已生成！获赠 +${reward.grantedMatches} 局畅玩能量${reward.unlockedRackets ? '并解锁全套球拍' : ''}`
-              : reward.unlockedRackets
-                ? '海报已生成！已永久解锁全套高阶球拍'
-                : '高清二维码战绩海报已生成，可直接保存或长按转发',
-          returnToPanel: returnPanel === 'pass' ? 'pass' : '',
-        };
-        this.activePanel = 'poster';
-        this.showToast(this.posterState.rewardText);
-        this.render();
-      });
-      return;
-    }
-    if (act === 'poster:copy') {
-      const copyText = e.monetization.buildInviteCopyText(e.stats);
-      this.copyText(copyText, '邀请文案已复制，发朋友圈/微信群配图使用效果最佳！');
-      return;
-    }
-    if (act === 'poster:native' && this.posterState?.poster.blob) {
-      const p = this.posterState.poster;
-      try {
-        const file = new File([p.blob!], p.filename, { type: 'image/png' });
-        navigator.share({ files: [file], title: 'DEUCE CLUB 战绩海报' }).catch(() => {
-          this.showToast('可点击上方按钮保存海报，或长按图片转发微信');
-        });
-      } catch {
-        this.showToast('可点击上方按钮保存海报，或长按图片转发微信');
-      }
       return;
     }
 

@@ -390,7 +390,6 @@ export class MatchEngine {
         });
         this.resetMatchState();
         this.beginPoint();
-        this.monetization.claimDuelConnectBonus();
         this.audio.setMusicState(true, s.holiday);
         this.onStateEvent?.('duel_ready');
       } else if (s.scene === 'game' && s.pointsPlayed === 0 && s.rally === 0) {
@@ -411,7 +410,6 @@ export class MatchEngine {
       s.duelWaitingPeer = false;
       this.resetMatchState();
       this.beginPoint();
-      this.monetization.claimDuelConnectBonus();
       this.audio.setMusicState(true, s.holiday);
       this.onStateEvent?.('duel_ready');
     } else if (pkt.kind === 'shot' && s.scene === 'game') {
