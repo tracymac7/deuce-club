@@ -412,25 +412,28 @@ export class AthletePoseEngine {
     const isOneHandBH = isBH && profile.oneHandedBH;
 
     const t = serving ? inp.serveTime : inp.strokeDt;
-    const stridePhase = inp.clock * (CADENCE_RATES[inp.playerId] ?? 19) + inp.playerId * 0.42;
-    const velNorm = clamp(Math.abs(inp.velX) / 2.25, 0, 1);
+    const stridePhase = inp.clock * (CADENCE_RATES[inp.playerId] ?? 19) * 0.72 + inp.playerId * 0.42;
+    // Responsive run detection (activates noticeably even at moderate jog velocity!)
+    const velNorm = clamp(Math.abs(inp.velX) / 1.15, 0, 1);
     const strideSin = Math.sin(stridePhase);
-    // Reduce running stride around exact strike window so feet plant firmly at contact
-    const plantGate = 1 - smoothstep((inp.strokeDt + 0.19) / 0.14) * (1 - smoothstep((inp.strokeDt - 0.18) / 0.23));
+    // Keep athletic running steps visible right up until the final plant (~0.14s before contact)
+    const plantGate = 1 - smoothstep((inp.strokeDt + 0.14) / 0.10) * (1 - smoothstep((inp.strokeDt - 0.14) / 0.18));
     const runFactor = serving ? 0 : velNorm * plantGate;
     // Athletic split-step micro-hop right as opponent strikes (~0.85s before ball arrives)
     const splitHop = serving ? 0 : Math.sin(Math.PI * clamp((inp.strokeDt + 0.86) / 0.22)) * (1 - smoothstep(velNorm * 2));
 
-    // Blend intensity between idle ready stance and active stroke chain
-    const load = serving
+    // While sprinting hard to chase a wide ball, defer full stroke-coil lock so legs & hips visibly run first!
+    const rawLoad = serving
       ? 1 - smoothstep((t - 1.52) / 0.24)
-      : inp.strokeDt < -0.60
+      : inp.strokeDt < -0.58
         ? inp.chargeWind
         : inp.strokeDt < 0
-          ? Math.max(inp.chargeWind, smoothstep((inp.strokeDt + 0.62) / 0.30))
+          ? Math.max(inp.chargeWind, smoothstep((inp.strokeDt + 0.56) / 0.28))
           : 1 - smoothstep((t - 0.50) / 0.25);
+    const sprintSuppress = serving || inp.strokeDt > -0.24 ? 1 : 1 - runFactor * 0.62;
+    const load = rawLoad * sprintSuppress;
 
-    const press = serving ? 0 : smoothstep((t + 0.32) / 0.32) * (1 - smoothstep(t / 0.28));
+    const press = serving ? 0 : smoothstep((t + 0.30) / 0.30) * (1 - smoothstep(t / 0.26));
     const prep = serving ? 0 : load * (1 - smoothstep((t - 0.28) / 0.42));
 
     const track = serving
@@ -455,32 +458,39 @@ export class AthletePoseEngine {
       gripZ,
     ] = sampleSpline(t, track);
 
-    const pelvisYaw = hipTurn * load * s + 0.12 * strideSin * runFactor;
-    const chestYaw = bodyTurn * load * s - 0.26 * strideSin * runFactor;
-    const signedRun = clamp(inp.velX / 2.25, -1, 1) * flip * runFactor;
+    const signedRun = clamp(inp.velX / 1.15, -1, 1) * flip * runFactor;
+    const runDirSign = signedRun >= 0 ? 1 : -1;
+    // Turn pelvis & torso authentically into the sprint direction (no crab-gliding!)
+    const sprintTurnPelvis = signedRun * 0.58 * (1 - load * 0.45);
+    const sprintTurnChest = signedRun * 0.42 * (1 - load * 0.55);
+    const pelvisYaw = hipTurn * load * s + sprintTurnPelvis + 0.18 * strideSin * runFactor;
+    const chestYaw = bodyTurn * load * s + sprintTurnChest - 0.24 * strideSin * runFactor;
     const idleBreath = 1.35 * Math.sin(inp.clock * 5.0 + inp.playerId) + 1.0 * Math.sin(inp.clock * 9.0 + 0.4);
+    // Natural double-frequency vertical running bounce (each foot strike dips & rebounds!)
+    const runBob = (Math.abs(strideSin) * 7.2 - 3.6) * runFactor;
 
     // Reach & jam adjustments in centimeters based on true incoming contact offset
-    const lateralLen = clamp(Math.abs(inp.contactOffsetCm), 0, 220);
+    const lateralLen = clamp(Math.abs(inp.contactOffsetCm), 0, 210);
     const wideStretch = Math.max(0, lateralLen - (isBH ? 82 : 95));
     const crampedJam = Math.max(0, 58 - lateralLen);
     const reachNorm = clamp(wideStretch / 52, 0, 1);
 
-    const plantWeight = smoothstep((t + 0.39) / 0.35) * (1 - smoothstep((t - 0.04) / 0.34));
+    const plantWeight = smoothstep((t + 0.36) / 0.32) * (1 - smoothstep((t - 0.04) / 0.30));
     const slideCm = serving
       ? 0
-      : wideStretch * 0.62 * press + Math.max(0, wideStretch - 12) * 0.22 * plantWeight - crampedJam * 0.68 * press;
+      : wideStretch * 0.65 * press + Math.max(0, wideStretch - 10) * 0.24 * plantWeight - crampedJam * 0.65 * press;
     const shiftCm = serving ? 0 : load * sampleSpline(t, LATERAL_SHIFT_KEYS)[0];
     const lateralX = s * (slideCm + shiftCm);
 
-    const dipCm = (serving ? 0 : reachNorm * press * 11) + runFactor * (1 + 5 * strideSin * strideSin);
+    const dipCm = (serving ? 0 : reachNorm * press * 11) + runFactor * 4.5;
     const baseHipY =
       lerp(79 + idleBreath, hipLevel, load) -
       dipCm +
+      runBob +
       splitHop * 4.2 -
       (serving ? 0 : prep * 4 * (1 - smoothstep((t + 0.14) / 0.19)));
 
-    const hips: Vec3 = [lateralX + signedRun * 4.5, baseHipY, advanceZ * load];
+    const hips: Vec3 = [lateralX + signedRun * 6.5, baseHipY, advanceZ * load];
 
     const tiltX = serving
       ? sampleSpline(t, [[0, 0], [0.6, -9], [0.9, -4], [1.0, 1], [1.27, -6], [1.76, 0]])[0]
@@ -488,52 +498,64 @@ export class AthletePoseEngine {
 
     const forwardBend = serving
       ? sampleSpline(t, [[0, 9], [0.67, -14], [0.92, -9], [1.0, 3], [1.22, 23], [1.72, 13]])[0]
-      : 13 + runFactor * 5 + reachNorm * 7 * press - 7 * smoothstep((inp.strokeDt + 0.01) / 0.18) * load;
+      : 13 + runFactor * 8.5 + reachNorm * 7 * press - 7 * smoothstep((inp.strokeDt + 0.01) / 0.18) * load;
 
     const spineLen = BACK_LENGTHS[inp.playerId] ?? 52;
     const spineY = Math.sqrt(Math.max(200, spineLen * spineLen - forwardBend * forwardBend - tiltX * tiltX));
-    const chest: Vec3 = vAdd(hips, [tiltX + signedRun * 10, spineY, forwardBend]);
+    const chest: Vec3 = vAdd(hips, [tiltX + signedRun * 14.5, spineY, forwardBend]);
 
     const shoulderBank = serving
       ? sampleSpline(t, [[0, 0], [0.62, -14], [0.9, 4], [1.0, 15], [1.21, -4], [1.7, 0]])[0]
-      : s * load * sampleSpline(t, SHOULDER_BANK_KEYS)[0] + strideSin * runFactor * 2;
+      : s * load * sampleSpline(t, SHOULDER_BANK_KEYS)[0] + strideSin * runFactor * 3.5;
 
     const faceYaw = serving
       ? -0.24 * load
-      : s * (-0.60 * prep + 0.76 * smoothstep((t - 0.10) / 0.34) * prep) - signedRun * 0.18 + 0.04 * Math.sin(inp.clock * 5.2) * (1 - load);
+      : s * (-0.56 * prep + 0.72 * smoothstep((t - 0.10) / 0.34) * prep) + signedRun * 0.26 * (1 - load) + 0.04 * Math.sin(inp.clock * 5.2) * (1 - load);
     const headPitch = serving
       ? -0.58 * Math.sin(clamp(t, 0, 1) * Math.PI * 0.8) * load
       : (0.10 + clamp((115 - inp.contactHeightCm) * 0.004, -0.09, 0.21)) * prep;
 
     const head: Vec3 = vAdd(chest, [-Math.sin(faceYaw) * 7, 20, Math.cos(faceYaw) * 7 + headPitch * 9]);
 
-    // === 2-BONE ANALYTICAL IK FOR BOTH LEGS ===
+    // === 2-BONE ANALYTICAL IK FOR BOTH LEGS (TRUE ALTERNATING SPRINT STRIDE!) ===
     const legs: LegRig[] = [];
-    const stanceHalfW = serving ? lerp(25, 19, load) : 25.5 + prep * 8.5 + press * 10 * reachNorm;
+    const stanceHalfW = serving ? lerp(25, 19, load) : 25.0 + prep * 8.5 + press * 10 * reachNorm;
     const turnAmount = serving ? load : (isOneHandBH ? 1.2 : isBH ? 1.0 : 0.69) * load;
 
     for (const j of [-1, 1] as const) {
       const isRearFoot = j === s;
-      const footWave = j * strideSin;
-      const stepLift = runFactor * Math.max(0, Math.cos(stridePhase) * j);
+      // Alternating 180-degree opposite gait phases for left & right legs!
+      const legPhase = stridePhase + (j === 1 ? 0 : Math.PI);
+      const legFwd = Math.sin(legPhase); // -1 (push-off back) .. +1 (reaching forward along run dir)
+      const legLiftWave = Math.max(0, Math.cos(legPhase)); // lifts cleanly mid-swing!
       const hip = offsetRotY(hips, [j * 9.5, 0, 0], pelvisYaw);
       const jump = serving ? 9.5 * Math.sin(Math.PI * clamp((t - 0.90) / 0.25)) : splitHop * 3.6;
-      const lift = (isRearFoot ? rearHeel * load * (serving ? 1 : 0.78) : 0) + stepLift * 21 + jump;
+      const runFootLift = runFactor * (26 * legLiftWave + 6 * Math.max(0, -legFwd));
+      const lift = (isRearFoot ? rearHeel * load * (serving ? 1 : 0.78) : 0) + runFootLift + jump;
       const pivot = serving ? 0 : load * smoothstep((t + 0.02) / 0.29);
 
-      const ankleX =
-        s * slideCm +
-        j * (stanceHalfW - runFactor * 10 - (isRearFoot ? pivot * 15 : pivot * 3)) +
-        strideSin * runFactor * j * 22 * Math.sign(signedRun || 1);
-      const ankleZ =
+      // Blend from wide tennis stance into true alternating crossover sprint stride!
+      const staticX = s * slideCm + j * (stanceHalfW - (isRearFoot ? pivot * 15 : pivot * 3));
+      const sprintX = s * slideCm + j * 9.5 + legFwd * runDirSign * 31;
+      const ankleX = lerp(staticX, sprintX, runFactor);
+
+      const staticZ =
         -j * s * turnAmount * (serving ? 22 : 18) +
         (isRearFoot ? pivot * 23 : 0) +
-        9 * runFactor * footWave +
         (serving && !isRearFoot ? smoothstep((t - 0.85) / 0.30) * 17 * load : 0);
+      const sprintZ = 14 * legFwd + (j === 1 ? -4 : 4);
+      const ankleZ = lerp(staticZ, sprintZ, runFactor);
 
       const ankle: Vec3 = [ankleX, 8 + lift, ankleZ];
-      const heading = -j * (0.39 + 0.50 * turnAmount * (isRearFoot ? 1 : -0.15)) + s * pivot * (isRearFoot ? 1.36 : 0.45) - 0.52 * signedRun;
-      const kneePole: Vec3 = [-Math.sin(heading) * 0.42 + j * (0.09 - 0.18 * runFactor), -0.1, Math.cos(heading)];
+      const staticHeading = -j * (0.39 + 0.50 * turnAmount * (isRearFoot ? 1 : -0.15)) + s * pivot * (isRearFoot ? 1.36 : 0.45);
+      // Point shoes into the running direction while sprinting!
+      const sprintHeading = -runDirSign * 1.05 + j * 0.1;
+      const heading = lerp(staticHeading, sprintHeading, runFactor);
+      const kneePole: Vec3 = [
+        lerp(-Math.sin(staticHeading) * 0.42 + j * 0.09, runDirSign * 0.85, runFactor),
+        -0.08 + runFactor * 0.14 * legLiftWave,
+        lerp(Math.cos(staticHeading), 0.55, runFactor),
+      ];
       const knee = solveTwoBoneIK(hip, ankle, 45, 44, kneePole);
 
       legs.push({
@@ -542,7 +564,7 @@ export class AthletePoseEngine {
         knee,
         ankle,
         heading,
-        heelLift: clamp((lift - jump) / 12, 0, 1),
+        heelLift: clamp((lift - jump) / 14 + runFactor * Math.max(0, -legFwd) * 0.75, 0, 1),
       });
     }
 
@@ -575,11 +597,18 @@ export class AthletePoseEngine {
       hand[1] += (targetReachY - (isBH ? 94 : 93) - RACKET_SHAFT_CM * Math.sin(p0) - flip * 0.215 * (z0 + RACKET_SHAFT_CM * Math.sin(a0) * Math.cos(p0))) * press;
     }
 
-    const readyHand: Vec3 = [8 + signedRun * 6, 111 + idleBreath - 6 * runFactor, 52 + runFactor * 3];
+    // Athletic pumping arm swing when sprinting before entering stroke coil!
+    const pumpX = -strideSin * runFactor * 14;
+    const pumpZ = strideSin * runFactor * 16;
+    const readyHand: Vec3 = [
+      12 + signedRun * 14 + pumpX * 0.6,
+      109 + idleBreath - 5 * runFactor + Math.abs(strideSin) * 5 * runFactor,
+      46 + runFactor * 4 + pumpZ * 0.5,
+    ];
     hand = vBlend(readyHand, hand, load);
     const racketTip = vAdd(hand, vMul(racketAxis, RACKET_SHAFT_CM));
 
-    // Support (left) hand: locked on throat for 2HBH, counterbalances back for 1HBH, tosses ball for serve
+    // Support (left) hand: locked on throat for 2HBH, counterbalances back for 1HBH, pumps during sprint, tosses on serve
     const offHand: Vec3 = vAdd(hand, vMul(racketAxis, 9.4));
     if (isOneHandBH) {
       const release = load * smoothstep((inp.strokeDt + 0.19) / 0.135) * (1 - smoothstep((inp.strokeDt - 0.32) / 0.33));
@@ -589,9 +618,11 @@ export class AthletePoseEngine {
       offHand[2] = lerp(offHand[2], counter[2], release);
     } else if (!isBH) {
       const targetOff = sampleSpline(t, serving ? SERVE_OFFHAND_KEYS : FOREHAND_OFFHAND_KEYS);
-      offHand[0] = lerp(offHand[0], targetOff[0] + slideCm, load);
-      offHand[1] = lerp(offHand[1], targetOff[1], load);
-      offHand[2] = lerp(offHand[2], targetOff[2], load);
+      const sprintOff: Vec3 = [-16 + signedRun * 10 - pumpX, 108 - 4 * runFactor, 40 - pumpZ];
+      const baseOff = vBlend(sprintOff, [targetOff[0] + slideCm, targetOff[1], targetOff[2]], load);
+      offHand[0] = lerp(offHand[0], baseOff[0], Math.max(load, runFactor));
+      offHand[1] = lerp(offHand[1], baseOff[1], Math.max(load, runFactor));
+      offHand[2] = lerp(offHand[2], baseOff[2], Math.max(load, runFactor));
     }
 
     // === 2-BONE ANALYTICAL IK FOR BOTH ARMS ===

@@ -106,16 +106,21 @@ export function evaluateFootwork(
   const dist = Math.abs(delta);
   const side: -1 | 1 = delta >= 0 ? 1 : -1;
 
-  // Ideal horizontal spacing from player's body center to contact point (~0.30 court units)
-  const idealSpacing = 0.29;
+  // Ideal horizontal spacing from player's body center to contact point (~0.28 court units ≈ 1.15m)
+  // Physically realistic human arm + racket reach: beyond ~0.52 court units (~2.1m) is a clean whiff!
+  const idealSpacing = 0.28;
   const forehandX = clamp(targetBallX - idealSpacing, -COURT_LIMIT_X, COURT_LIMIT_X);
   const backhandX = clamp(targetBallX + idealSpacing, -COURT_LIMIT_X, COURT_LIMIT_X);
 
-  const cramped = dist < 0.11;
-  const ideal = !cramped && Math.abs(dist - idealSpacing) <= 0.185 * reachScale;
-  const ready = dist >= 0.08 && dist <= 0.62 * reachScale;
-  const stretch = dist > 0.50 * reachScale && dist <= 0.78 * reachScale;
-  const tooFar = dist > 0.78 * reachScale;
+  const sweetTol = 0.145 * reachScale;
+  const maxReach = clamp(0.50 * (0.92 + 0.08 * reachScale), 0.48, 0.56);
+  const stretchStart = maxReach - 0.105;
+
+  const cramped = dist < 0.115;
+  const ideal = !cramped && Math.abs(dist - idealSpacing) <= sweetTol;
+  const ready = dist >= 0.09 && dist <= stretchStart;
+  const stretch = dist > stretchStart && dist <= maxReach;
+  const tooFar = dist > maxReach;
 
   return {
     delta,

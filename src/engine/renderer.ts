@@ -176,14 +176,14 @@ export class CourtRenderer {
       this.drawBallAndTrail(ctx, state, ballPos, project);
     }
 
-    // Also render tossed ball above server during toss phase
+    // Also render tossed ball above server during toss phase (realistic proportional ball scale!)
     if (state.phase === 'toss') {
       const t = clamp(state.tossAge / tossDur, 0, 1);
       const tossX = state.serveByPlayer ? state.playerX : state.opponentX;
       const tossZ = state.serveByPlayer ? 0.98 : 0.02;
       const tossH = 1.15 + Math.sin(t * Math.PI) * 1.65;
       const tp = project(tossX, tossZ, tossH);
-      this.drawTennisBall(ctx, tp.x, tp.y, Math.max(4.5, 9.5 * tp.k), false, '#d9ff3b');
+      this.drawTennisBall(ctx, tp.x, tp.y, Math.max(2.6, 5.2 * tp.k), false, '#d9ff3b');
     }
 
     // 8. Near Player + Real Articulated Skeletal Shadow
@@ -784,7 +784,7 @@ export class CourtRenderer {
     const tier = b.sweetShot ? COMBO_TIERS[b.tierIndex] ?? COMBO_TIERS[0] : null;
     const ribbonCol = tier ? tier.color : '#e2ff66';
 
-    // Luminous tapered trail
+    // Luminous tapered trail (scaled realistically to sleek tennis ball width!)
     if (state.trail.length >= 2) {
       ctx.save();
       ctx.lineCap = 'round';
@@ -795,8 +795,8 @@ export class CourtRenderer {
         const pa = project(a.x, a.z, a.h);
         const pc = project(c.x, c.z, c.h);
         ctx.strokeStyle = ribbonCol;
-        ctx.globalAlpha = frac * (b.sweetShot ? 0.72 : 0.36);
-        ctx.lineWidth = Math.max(1.2, frac * (b.sweetShot ? 13 : 6.5) * pc.k);
+        ctx.globalAlpha = frac * (b.sweetShot ? 0.72 : 0.34);
+        ctx.lineWidth = Math.max(1.0, frac * (b.sweetShot ? 8.8 : 4.4) * pc.k);
         ctx.beginPath();
         ctx.moveTo(pa.x, pa.y);
         ctx.lineTo(pc.x, pc.y);
@@ -805,14 +805,14 @@ export class CourtRenderer {
       ctx.restore();
     }
 
-    // Ball ground shadow
+    // Ball ground shadow (proportional to realistic ball radius)
     const sh = project(ballPos.x, ballPos.z, 0);
     const shScale = clamp(1 - ballPos.h * 0.24, 0.35, 1);
-    this.drawGroundShadow(ctx, sh.x, sh.y, 9.5 * sh.k * shScale, 3.8 * sh.k * shScale, 0.42 * shScale);
+    this.drawGroundShadow(ctx, sh.x, sh.y, 5.8 * sh.k * shScale, 2.3 * sh.k * shScale, 0.42 * shScale);
 
-    // Ball sphere
+    // Realistic proportional tennis ball sphere (~40% of head size, ~5.2px near / ~2.6px far)
     const bp = project(ballPos.x, ballPos.z, ballPos.h);
-    const radius = Math.max(4.5, 9.2 * bp.k);
+    const radius = Math.max(2.6, 5.2 * bp.k);
     this.drawTennisBall(ctx, bp.x, bp.y, radius, b.sweetShot, ribbonCol);
   }
 
@@ -826,13 +826,13 @@ export class CourtRenderer {
   ): void {
     ctx.save();
     if (glow) {
-      const aura = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 2.8);
+      const aura = ctx.createRadialGradient(x, y, r * 0.35, x, y, r * 2.2);
       aura.addColorStop(0, glowCol);
       aura.addColorStop(1, 'rgba(200, 255, 46, 0)');
-      ctx.globalAlpha = 0.58;
+      ctx.globalAlpha = 0.55;
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
+      ctx.arc(x, y, r * 2.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
     }
