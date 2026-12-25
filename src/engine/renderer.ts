@@ -1122,6 +1122,14 @@ export class CourtRenderer {
         state.lastWon ? `得分 · ${state.pointReason}` : `失分 · ${state.pointReason}`,
         state.lastWon ? '#c8ff2e' : '#ff7b72'
       );
+    } else if (state.duelMode && state.phase === 'await') {
+      this.drawBottomPill(
+        ctx,
+        w * 0.5,
+        hudY,
+        state.rally === 0 ? '等待好友发球…' : '等待好友回击…',
+        '#c8ff2e'
+      );
     } else if (state.shotToastAge > 0 && state.shotToast) {
       this.drawBottomPill(ctx, w * 0.5, hudY, state.shotToast, '#eef6f7');
     } else if (state.tutorialActive && !state.tutorialDismissed && state.phase === 'receive') {

@@ -18,8 +18,10 @@ let overlay: UIOverlay;
 const engine = new MatchEngine((ev, msg) => {
   if (ev === 'duel_ready') {
     overlay.activePanel = '';
-    overlay.showToast('好友已连接，比赛开始！');
+    overlay.showToast('好友已加入，决胜两分开始！');
     overlay.render();
+  } else if (ev === 'duel_status') {
+    if (overlay.activePanel === 'wait') overlay.render();
   } else if (ev === 'scene') {
     overlay.render();
   } else if (ev === 'toast' && msg) {
@@ -102,13 +104,17 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+window.addEventListener('pagehide', () => {
+  if (engine.state.duelMode) engine.closeDuel();
+});
+
 // Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge)
 const params = new URLSearchParams(window.location.search);
 const roomCode = params.get('room');
 const pkCode = params.get('pk');
 if (roomCode && /^\d{4}$/.test(roomCode)) {
   engine.openDuelRoom(roomCode, false);
-  overlay.showToast(`正在加入好友房间 ${roomCode}…`);
+  overlay.activePanel = 'wait';
 } else if (pkCode) {
   const report = decodeChallengeCode(pkCode);
   if (report) {

@@ -345,16 +345,32 @@ export class UIOverlay {
           <button class="btn-primary" data-act="duel:create">创建对战房间（4位房号）</button>
           <button class="btn-secondary" data-act="open:join">输入房号加入</button>
         </div>
-        <div class="modal-footnote">基于 BroadcastChannel 实现零服务器本机双窗口实时对战，可一键弹出第二个窗口立即开打！</div>`;
+        <div class="modal-footnote">支持手机/电脑跨设备公网实时联机，也支持本机一键打开双窗口直接开打！</div>`;
     } else if (panel === 'wait') {
-      title = '等待对手加入';
+      const isHost = s.duelHost;
+      const transportLabel =
+        this.engine.duelTransport === 'cloud'
+          ? '🟢 公网实时通道已连接（手机/跨设备均可直接加入）'
+          : this.engine.duelTransport === 'connecting'
+            ? '🟡 正在建立公网实时通道（本机双窗口已就绪）…'
+            : '🟠 公网通道重连中（当前支持同浏览器双窗口联机）';
+      title = isHost ? '等待好友加入' : '正在加入好友房间';
       body = `
         <div class="code-display">${s.duelCode}</div>
+        <div style="text-align:center;font-size:12.5px;margin-bottom:14px;color:var(--text-main);">${transportLabel}</div>
         <div class="option-stack">
-          <button class="btn-primary" data-act="duel:popup">打开对手对战窗口</button>
-          <button class="btn-secondary" data-act="duel:copy">复制房间链接</button>
+          ${
+            isHost
+              ? `<button class="btn-primary" data-act="duel:copy">复制邀请链接发给好友</button>
+                 <button class="btn-secondary" data-act="duel:popup">本机新开窗口立即试玩</button>`
+              : `<button class="btn-secondary" data-act="close">取消加入</button>`
+          }
         </div>
-        <div class="modal-footnote">在同一浏览器打开房间链接或点击上方按钮即可实时双人对打</div>`;
+        <div class="modal-footnote">${
+          isHost
+            ? '好友点击链接，或在首页点击「好友对战 → 输入房号」填这 4 位数字即可开打'
+            : '请确认房主仍停留在等待房间页面，连上后自动开局'
+        }</div>`;
     } else if (panel === 'join') {
       title = '输入 4 位房间号';
       const display = (this.joinDigits + '____').slice(0, 4);
@@ -442,13 +458,17 @@ export class UIOverlay {
           </div>
         </div>`;
     } else if (panel === 'pause') {
-      title = '比赛暂停';
-      body = `
-        <div class="option-stack">
-          <button class="btn-primary" data-act="resume">继续比赛</button>
-          <button class="btn-secondary" data-act="start:again">重新开局</button>
-          <button class="btn-secondary" data-act="go:menu">返回首页</button>
-        </div>`;
+      title = s.duelMode ? '好友对战菜单' : '比赛暂停';
+      body = s.duelMode
+        ? `<div class="option-stack">
+            <button class="btn-primary" data-act="resume">返回比赛</button>
+            <button class="btn-secondary" data-act="go:menu">退出房间并返回首页</button>
+          </div>`
+        : `<div class="option-stack">
+            <button class="btn-primary" data-act="resume">继续比赛</button>
+            <button class="btn-secondary" data-act="start:again">重新开局</button>
+            <button class="btn-secondary" data-act="go:menu">返回首页</button>
+          </div>`;
     } else if (panel === 'pk' && s.rival) {
       title = '收到好友 PK 战书';
       const r = s.rival;
@@ -501,11 +521,7 @@ export class UIOverlay {
       return;
     }
     if (act === 'pause') {
-      if (s.duelMode) {
-        this.showToast('好友对战中请完成当前比赛或直接关闭窗口');
-        return;
-      }
-      e.setPaused(true);
+      if (!s.duelMode) e.setPaused(true);
       this.openPanel('pause');
       return;
     }
@@ -616,10 +632,8 @@ export class UIOverlay {
       const url = new URL(window.location.href);
       url.search = '';
       url.searchParams.set('room', s.duelCode);
-      navigator.clipboard
-        ?.writeText(url.toString())
-        .then(() => this.showToast(`房间号 ${s.duelCode} 链接已复制`))
-        .catch(() => this.showToast(`房间号：${s.duelCode}`));
+      const link = url.toString();
+      this.copyText(link, `邀请链接已复制（房号 ${s.duelCode}），直接发给好友即可开打！`);
       return;
     }
     if (act === 'duel:rematch') {
@@ -642,10 +656,37 @@ export class UIOverlay {
     if (act === 'join:go') {
       if (this.joinDigits.length === 4) {
         e.openDuelRoom(this.joinDigits, false);
-        this.showToast(`正在连接房间 ${this.joinDigits}…`);
+        this.openPanel('wait');
       } else {
         this.showToast('请输入完整 4 位房间号');
       }
+    }
+  }
+
+  private copyText(text: string, okMsg: string): void {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => this.showToast(okMsg))
+        .catch(() => this.fallbackCopy(text, okMsg));
+    } else {
+      this.fallbackCopy(text, okMsg);
+    }
+  }
+
+  private fallbackCopy(text: string, okMsg: string): void {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      this.showToast(okMsg);
+    } catch {
+      this.showToast(`请手动复制链接：${text}`);
     }
   }
 }

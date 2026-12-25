@@ -6,7 +6,12 @@ import {
   getComboTier,
 } from '../data';
 import { CourtAudio } from './audio';
-import { DuelChannel, type DuelPacket, encodeChallengeCode } from './multiplayer';
+import {
+  DuelChannel,
+  type DuelPacket,
+  type DuelTransportState,
+  encodeChallengeCode,
+} from './multiplayer';
 import {
   clamp,
   evaluateFootwork,
@@ -39,6 +44,7 @@ export class MatchEngine {
   public readonly stats: CareerStats;
   public readonly audio = new CourtAudio();
   public duel: DuelChannel | null = null;
+  public duelTransport: DuelTransportState = 'connecting';
   public duelRematchLocal = false;
   public duelRematchPeer = false;
 
@@ -51,10 +57,12 @@ export class MatchEngine {
   private lastIncomingAttack = false;
   private cpuDelayRemaining = 0;
   private cpuFatigue = 0;
-  private onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_end' | 'toast', msg?: string) => void;
+  private duelJoinTimer: number | null = null;
+  private pendingDuelShot: DuelPacket | null = null;
+  private onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_status' | 'duel_end' | 'toast', msg?: string) => void;
 
   constructor(
-    onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_end' | 'toast', msg?: string) => void
+    onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_status' | 'duel_end' | 'toast', msg?: string) => void
   ) {
     this.onStateEvent = onStateEvent;
     this.stats = this.loadStats();
@@ -240,20 +248,63 @@ export class MatchEngine {
     s.duelCode = code;
     s.duelHost = isHost;
     s.duelWaitingPeer = true;
+    this.duelTransport = 'connecting';
     this.duelRematchLocal = false;
     this.duelRematchPeer = false;
+    this.pendingDuelShot = null;
 
-    this.duel = new DuelChannel(code, (pkt) => this.handleDuelPacket(pkt));
+    this.duel = new DuelChannel(
+      code,
+      (pkt) => this.handleDuelPacket(pkt),
+      (status) => {
+        this.duelTransport = status;
+        // Once cloud WebSocket finishes opening, guest immediately fires a fresh join ping!
+        if (status === 'cloud' && !isHost && this.state.duelWaitingPeer) {
+          this.sendJoinPing();
+        }
+        this.onStateEvent?.('duel_status');
+      }
+    );
+
     if (!isHost) {
-      this.duel.send({
-        kind: 'join',
-        heroId: s.heroId,
-        racketId: s.racketId,
-      });
+      this.sendJoinPing();
+      // Keep retrying join every 1.4s until host acknowledges ready (handles clock skew & slow mobile networks)
+      let attempts = 0;
+      this.duelJoinTimer = window.setInterval(() => {
+        attempts++;
+        if (!this.state.duelMode || !this.state.duelWaitingPeer) {
+          this.stopDuelJoinTimer();
+          return;
+        }
+        if (attempts > 35) {
+          this.stopDuelJoinTimer();
+          this.onStateEvent?.('toast', '连接超时，请确认房主仍在房间内且房号正确');
+          return;
+        }
+        this.sendJoinPing();
+      }, 1400);
+    }
+  }
+
+  private sendJoinPing(): void {
+    const s = this.state;
+    this.duel?.send({
+      kind: 'join',
+      heroId: s.heroId,
+      racketId: s.racketId,
+    });
+  }
+
+  private stopDuelJoinTimer(): void {
+    if (this.duelJoinTimer !== null) {
+      clearInterval(this.duelJoinTimer);
+      this.duelJoinTimer = null;
     }
   }
 
   public closeDuel(): void {
+    this.stopDuelJoinTimer();
+    this.pendingDuelShot = null;
     if (this.duel) {
       this.duel.send({ kind: 'leave' });
       this.duel.close();
@@ -275,30 +326,75 @@ export class MatchEngine {
     if (this.duelRematchLocal && this.duelRematchPeer) {
       this.duelRematchLocal = false;
       this.duelRematchPeer = false;
+      this.pendingDuelShot = null;
       this.resetMatchState();
       this.beginPoint();
       this.onStateEvent?.('scene');
     }
   }
 
+  private applyIncomingDuelShot(pkt: DuelPacket): void {
+    const s = this.state;
+    const startX = -(pkt.startX ?? 0);
+    const bounceX = -(pkt.bounceX ?? 0);
+    const bounceZ = clamp(1 - (pkt.bounceZ ?? 0.2), 0.48, 0.96);
+    const endX = -(pkt.endX ?? bounceX);
+    const spin = -(pkt.spin ?? 0);
+    const isServe = (pkt.rally ?? 0) === 0;
+    if (typeof pkt.rally === 'number' && pkt.rally > s.rally) {
+      s.rally = pkt.rally;
+    }
+    s.opponentX = clamp(startX, -COURT_LIMIT_X, COURT_LIMIT_X);
+    s.opponentTargetX = s.opponentX;
+    this.launchIncomingBall({
+      startX,
+      bounceX,
+      bounceZ,
+      endX,
+      spin,
+      arc: pkt.arc ?? 1.2,
+      duration: clamp(pkt.duration ?? 1.05, 0.72, 1.45),
+      speedKmh: pkt.speedKmh ?? 138,
+      isServe,
+      sweetShot: Boolean(pkt.sweet),
+      tierIndex: pkt.tierIndex ?? 0,
+    });
+    s.opponentSwingAt = s.clock;
+    if (isServe) s.opponentServedAt = s.clock;
+    s.opponentSide = startX >= s.opponentX ? 1 : -1;
+    this.audio.play(isServe ? 'serve' : 'hit', s.surfaceId);
+  }
+
   private handleDuelPacket(pkt: DuelPacket): void {
     const s = this.state;
-    if (pkt.kind === 'join' && s.duelHost && s.duelWaitingPeer) {
-      s.cpuId = pkt.heroId ?? 0;
-      s.duelWaitingPeer = false;
-      s.seed = Math.floor(Math.random() * 1_000_000_000);
-      this.duel?.send({
-        kind: 'ready',
-        heroId: s.heroId,
-        surfaceId: s.surfaceId,
-        holiday: s.holiday,
-        seed: s.seed,
-      });
-      this.resetMatchState();
-      this.beginPoint();
-      this.audio.setMusicState(true, s.holiday);
-      this.onStateEvent?.('duel_ready');
-    } else if (pkt.kind === 'ready' && !s.duelHost) {
+    if (pkt.kind === 'join' && s.duelHost) {
+      // Reply ready even if host already started point 0 (handles guest's retry ping or delayed receipt!)
+      if (s.duelWaitingPeer) {
+        s.cpuId = pkt.heroId ?? 0;
+        s.duelWaitingPeer = false;
+        s.seed = Math.floor(Math.random() * 1_000_000_000);
+        this.duel?.send({
+          kind: 'ready',
+          heroId: s.heroId,
+          surfaceId: s.surfaceId,
+          holiday: s.holiday,
+          seed: s.seed,
+        });
+        this.resetMatchState();
+        this.beginPoint();
+        this.audio.setMusicState(true, s.holiday);
+        this.onStateEvent?.('duel_ready');
+      } else if (s.scene === 'game' && s.pointsPlayed === 0 && s.rally === 0) {
+        this.duel?.send({
+          kind: 'ready',
+          heroId: s.heroId,
+          surfaceId: s.surfaceId,
+          holiday: s.holiday,
+          seed: s.seed,
+        });
+      }
+    } else if (pkt.kind === 'ready' && !s.duelHost && s.duelWaitingPeer) {
+      this.stopDuelJoinTimer();
       s.cpuId = pkt.heroId ?? 5;
       s.surfaceId = pkt.surfaceId ?? 3;
       s.holiday = Boolean(pkt.holiday);
@@ -309,36 +405,32 @@ export class MatchEngine {
       this.audio.setMusicState(true, s.holiday);
       this.onStateEvent?.('duel_ready');
     } else if (pkt.kind === 'shot' && s.scene === 'game') {
-      // Mirror remote coordinates (-x, 1-z) into local incoming ball
-      const startX = -(pkt.startX ?? 0);
-      const bounceX = -(pkt.bounceX ?? 0);
-      const bounceZ = clamp(1 - (pkt.bounceZ ?? 0.2), 0.45, 0.98);
-      const endX = -(pkt.endX ?? bounceX);
-      const spin = -(pkt.spin ?? 0);
-      this.launchIncomingBall({
-        startX,
-        bounceX,
-        bounceZ,
-        endX,
-        spin,
-        arc: pkt.arc ?? 1.25,
-        duration: pkt.duration ?? 0.95,
-        speedKmh: pkt.speedKmh ?? 135,
-        isServe: s.rally === 0,
-        sweetShot: Boolean(pkt.sweet),
-        tierIndex: pkt.tierIndex ?? 0,
-      });
-      s.opponentSwingAt = s.clock;
-      s.opponentSide = startX >= s.opponentX ? 1 : -1;
-      this.audio.play(s.rally === 0 ? 'serve' : 'hit', s.surfaceId);
-    } else if (pkt.kind === 'lost' && s.scene === 'game' && s.phase !== 'point') {
+      const pktPt = pkt.point ?? s.pointsPlayed;
+      // Ignore stale shots from an already-finished point
+      if (pktPt < s.pointsPlayed) return;
+      // If our client is still finishing the previous point celebration, buffer this shot so it launches cleanly right after!
+      if (s.phase === 'point' || pktPt > s.pointsPlayed) {
+        this.pendingDuelShot = pkt;
+        return;
+      }
+      this.applyIncomingDuelShot(pkt);
+    } else if (pkt.kind === 'lost' && s.scene === 'game') {
+      const pktPt = pkt.point ?? s.pointsPlayed;
+      if (pktPt !== s.pointsPlayed || s.phase === 'point') return;
       this.awardPoint(true, pkt.why || '对手失误');
     } else if (pkt.kind === 'rematch') {
       this.duelRematchPeer = true;
       this.checkDuelRematch();
     } else if (pkt.kind === 'leave') {
       this.onStateEvent?.('toast', '对手已离开房间');
-      this.closeDuel();
+      this.stopDuelJoinTimer();
+      if (this.duel) {
+        this.duel.close();
+        this.duel = null;
+      }
+      s.duelMode = false;
+      s.duelCode = '';
+      s.duelWaitingPeer = false;
       this.returnToMenu();
     }
   }
@@ -447,8 +539,11 @@ export class MatchEngine {
     if (s.duelMode) {
       const hostServes = s.pointsPlayed % 2 === 0;
       s.serveByPlayer = s.duelHost ? hostServes : !hostServes;
-      if (s.serveByPlayer) {
-        // Auto-toss & serve after brief poise so duel feels snappy
+      if (this.pendingDuelShot && (this.pendingDuelShot.point ?? s.pointsPlayed) === s.pointsPlayed && !s.serveByPlayer) {
+        const queued = this.pendingDuelShot;
+        this.pendingDuelShot = null;
+        this.applyIncomingDuelShot(queued);
+      } else if (s.serveByPlayer) {
         s.phase = 'toss';
         s.tossAge = 0;
       } else {
@@ -544,13 +639,14 @@ export class MatchEngine {
     this.duel?.send({
       kind: 'shot',
       point: s.pointsPlayed,
+      rally: 0,
       startX,
       bounceX,
       bounceZ,
       endX,
       spin: s.ball.spin,
       arc: s.ball.arc,
-      duration,
+      duration: 1.24,
       speedKmh,
     });
   }
@@ -989,13 +1085,14 @@ export class MatchEngine {
       this.duel?.send({
         kind: 'shot',
         point: s.pointsPlayed,
+        rally: s.rally,
         startX: b.endX,
         bounceX,
         bounceZ,
         endX,
         spin,
         arc,
-        duration,
+        duration: clamp(duration + 0.14, 0.85, 1.38),
         speedKmh: res.speedKmh,
         sweet: res.isSweet,
         tierIndex: s.ball.tierIndex,
@@ -1151,7 +1248,7 @@ export class MatchEngine {
     if (s.phase === 'point') return;
 
     if (s.duelMode && !playerWon) {
-      this.duel?.send({ kind: 'lost', point: s.pointsPlayed, why: reason });
+      this.duel?.send({ kind: 'lost', point: s.pointsPlayed, why: `对手${reason}` });
     }
 
     if (playerWon && s.advantage < 0) {
