@@ -966,21 +966,24 @@ export class MatchEngine {
     }
     this.lastShotTargetX = plan.targetX;
 
-    // Realistic CPU read & reaction delay: sharp direction changes & wrong-footing open up real winners!
+    // Realistic pro CPU read & anticipation delay:
+    // Shot 1 (serve return) is closely read; real openings require wrong-footing or back-to-back corner combinations!
     const lateralDelta = Math.abs(endX - s.opponentX);
     const wrongFooted =
-      Math.abs(s.opponentVelX) > 0.45 && Math.sign(s.opponentVelX) !== Math.sign(endX - s.opponentX);
+      Math.abs(s.opponentVelX) > 0.35 && Math.sign(s.opponentVelX) !== Math.sign(endX - s.opponentX);
     this.cpuDelayRemaining =
-      0.11 +
-      (res.isSweet ? 0.055 : 0) +
-      (wrongFooted ? 0.095 : 0) +
-      clamp(lateralDelta * 0.045, 0, 0.08) +
-      (plan.power > 0.78 ? 0.04 : 0);
-    // Long rallies & big lateral sprints gradually tire the opponent out
-    this.cpuFatigue = Math.min(0.32, this.cpuFatigue + (lateralDelta > 0.72 ? 0.06 : 0.032));
+      s.rally <= 1
+        ? 0.045 + (res.isSweet ? 0.025 : 0)
+        : 0.075 +
+          (res.isSweet ? 0.045 : 0) +
+          (wrongFooted ? 0.085 : 0) +
+          clamp(lateralDelta * 0.032, 0, 0.06) +
+          (plan.power > 0.82 ? 0.03 : 0);
+    // Gradual realistic rally fatigue — takes 4-7 hard shots to truly wear the opponent down
+    this.cpuFatigue = Math.min(0.22, this.cpuFatigue + (lateralDelta > 0.85 ? 0.032 : 0.01));
 
     s.phase = 'flight';
-    s.opponentTargetX = clamp(endX - Math.sign(endX - s.opponentX || 1) * 0.26, -COURT_LIMIT_X, COURT_LIMIT_X);
+    s.opponentTargetX = clamp(endX - Math.sign(endX - s.opponentX || 1) * 0.25, -COURT_LIMIT_X, COURT_LIMIT_X);
 
     if (s.duelMode && !plan.call.out) {
       this.duel?.send({
@@ -1007,10 +1010,10 @@ export class MatchEngine {
 
     const cpu = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
     const dist = Math.abs(b.endX - s.opponentX);
-    // Realistic human-scale CPU reach (matches player reach ~0.46-0.52 court units, NOT half the court!)
-    const reachLimit = clamp((0.39 + s.difficulty * 0.11) * cpu.speedStat, 0.41, 0.52);
+    // Pro-level athletic reach (~0.48-0.56): single wide shots stretch the CPU; true 1-2 corner combos beat them cleanly!
+    const reachLimit = clamp((0.45 + s.difficulty * 0.12) * cpu.speedStat, 0.48, 0.57);
 
-    // 1. Outright Clean Winner — CPU couldn't physically get to the ball in time!
+    // 1. Outright Clean Winner — CPU physically couldn't reach the open corner in time!
     if (dist > reachLimit) {
       s.opponentSwingAt = s.clock;
       s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
@@ -1027,23 +1030,23 @@ export class MatchEngine {
       return;
     }
 
-    // 2. Stretched desperate lunge or blistering sweet-spot corner -> forced error or weak put-away floater!
-    const stretched = dist > reachLimit * 0.70;
-    const hardSweet = b.sweetShot && b.speedKmh >= 162 && Math.abs(b.bounceX) >= 0.52;
+    // 2. Stretched lunge or sustained sweet-spot combo pressure (only after rally >= 3 so 1-2 shot points aren't freebies!)
+    const stretched = dist > reachLimit * 0.74;
+    const sustainedCombo = s.combo >= 2 && b.sweetShot && Math.abs(b.bounceX) >= 0.58;
     const pressureErrorChance =
-      (stretched ? 0.26 : 0) +
-      (hardSweet ? 0.16 : 0) +
-      (b.speedKmh >= 176 ? 0.12 : 0) +
-      Math.max(0, s.rally - 4) * 0.035 -
-      s.difficulty * 0.12;
+      (stretched ? 0.20 : 0) +
+      (sustainedCombo ? 0.14 : 0) +
+      (b.speedKmh >= 180 ? 0.10 : 0) +
+      Math.max(0, s.rally - 5) * 0.035 -
+      s.difficulty * 0.10;
 
-    if (s.rally >= 2 && (stretched || hardSweet || s.rally >= 7) && Math.random() < clamp(pressureErrorChance, 0, 0.58)) {
+    if (s.rally >= 3 && (stretched || sustainedCombo) && Math.random() < clamp(pressureErrorChance, 0, 0.44)) {
       s.opponentSwingAt = s.clock;
       s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
       this.audio.play('hit', s.surfaceId);
-      if (Math.random() < 0.42) {
+      if (Math.random() < 0.45) {
         this.audio.play('net', s.surfaceId);
-        this.awardPoint(true, '压迫成功！对手救球下网');
+        this.awardPoint(true, '连续压迫！对手救球下网');
       } else {
         const errSide = b.endX >= 0 ? 1 : -1;
         const errX = clamp(errSide * (1.06 + Math.random() * 0.14), -1.2, 1.2);
@@ -1055,49 +1058,77 @@ export class MatchEngine {
       return;
     }
 
-    // AI strikes back cleanly (or floats a weaker defensive ball if stretched)
+    // AI strikes back cleanly (or floats a weaker defensive ball when stretched hard)
     s.opponentSwingAt = s.clock;
     s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
     this.audio.play('hit', s.surfaceId);
     this.spawnParticles(b.endX, 0, b.endH, '#f5ff8a', 10);
 
-    // Pick strategic target: gentle warmup on first 2 returns, weaker defensive floater when stretched, or smart counter-attack!
+    // Tactical CPU response:
+    // - If stretched out wide -> defensive medium/short ball (your chance to finish the 1-2 punch!)
+    // - If you gave a weak/center ball (dist < 0.24 or speed < 145) after rally >= 2 -> CPU steps in and ATTACKS your open corner!
     const isWarmup = s.rally <= 1;
-    const isWeakSave = stretched || (b.sweetShot && Math.random() < 0.45);
+    const isWeakSave = stretched;
+    const cpuComfortable = !stretched && dist < 0.26 && (!b.sweetShot || b.speedKmh < 152);
     const attackChance =
       isWarmup || isWeakSave
         ? 0
-        : clamp(0.14 + s.difficulty * 0.22 + Math.min(3, this.repeatAimCount) * 0.12, 0.08, 0.62);
+        : clamp(
+            0.28 +
+              s.difficulty * 0.30 +
+              (cpuComfortable ? 0.28 : 0) +
+              Math.min(3, this.repeatAimCount) * 0.16,
+            0.22,
+            0.85
+          );
     const isAttack = Math.random() < attackChance;
     this.lastIncomingAttack = isAttack;
 
-    const openSide = s.playerX > 0.14 ? -1 : s.playerX < -0.14 ? 1 : Math.random() < 0.5 ? -1 : 1;
-    const spread = isWeakSave ? 0.32 : isWarmup ? 0.44 : isAttack ? lerp(0.66, 0.88, s.difficulty) : lerp(0.46, 0.74, s.difficulty);
-    const targetSide = isWarmup ? (Math.random() < 0.68 ? -Math.sign(b.startX || 1) : openSide) : isAttack || Math.random() < 0.62 ? openSide : -openSide;
-    const bounceX = clamp(targetSide * (isWeakSave ? 0.12 + Math.random() * spread : 0.26 + Math.random() * spread), -0.90, 0.90);
+    const openSide = s.playerX > 0.08 ? -1 : s.playerX < -0.08 ? 1 : Math.random() < 0.5 ? -1 : 1;
+    const spread = isWeakSave
+      ? 0.36
+      : isWarmup
+        ? 0.44
+        : isAttack
+          ? lerp(0.76, 0.94, s.difficulty)
+          : lerp(0.54, 0.80, s.difficulty);
+    const targetSide = isWarmup
+      ? Math.random() < 0.65
+        ? -Math.sign(b.startX || 1)
+        : openSide
+      : isAttack || Math.random() < 0.72
+        ? openSide
+        : -openSide;
+    const bounceX = clamp(
+      targetSide * (isWeakSave ? 0.16 + Math.random() * spread : isAttack ? lerp(0.62, 0.92, Math.random()) : 0.30 + Math.random() * spread),
+      -0.94,
+      0.94
+    );
     const bounceZ = isWeakSave
-      ? lerp(0.58, 0.68, Math.random())
-      : lerp(0.68, isAttack ? 0.88 : 0.82, Math.random() * 0.7 + s.difficulty * 0.3);
-    const endX = clamp(bounceX + (bounceX - b.endX) * 0.22, -0.98, 0.98);
+      ? lerp(0.58, 0.70, Math.random())
+      : lerp(0.72, isAttack ? 0.92 : 0.85, Math.random() * 0.65 + s.difficulty * 0.35);
+    const endX = clamp(bounceX + (bounceX - b.endX) * (isAttack ? 0.30 : 0.24), -1.04, 1.04);
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
     const speedKmh = Math.round(
       lerp(
-        isWeakSave ? 96 : isWarmup ? 108 : isAttack ? 150 : 120,
-        isWeakSave ? 116 : isWarmup ? 130 : isAttack ? 174 : 150,
+        isWeakSave ? 102 : isWarmup ? 114 : isAttack ? 168 : 128,
+        isWeakSave ? 122 : isWarmup ? 136 : isAttack ? 196 : 160,
         s.difficulty * 0.6 + Math.random() * 0.4
       ) * cpu.powerStat
     );
     const rawDuration = isWeakSave
-      ? 1.42
+      ? 1.32
       : isWarmup
-        ? 1.34
+        ? 1.26
         : isAttack
-          ? lerp(1.16, 0.95, s.difficulty)
-          : lerp(1.30, 1.05, s.difficulty) - Math.min(0.10, s.rally * 0.012);
-    const duration = clamp(rawDuration * (0.94 + surface.bounceSpeed * 0.06), 0.92, 1.48);
+          ? lerp(0.94, 0.74, s.difficulty)
+          : lerp(1.18, 0.94, s.difficulty) - Math.min(0.10, s.rally * 0.012);
+    const duration = clamp(rawDuration * (0.94 + surface.bounceSpeed * 0.06), 0.72, 1.38);
 
     if (isWeakSave) {
-      this.showShotToast('对手勉强防守！抓紧机会一拍制胜');
+      this.showShotToast('对手勉强防守！变线攻击空档');
+    } else if (isAttack) {
+      this.showShotToast('对手强攻变线！注意跑位');
     }
 
     this.launchIncomingBall({
@@ -1242,7 +1273,7 @@ export class MatchEngine {
 
     // Smooth, athletic player footwork acceleration & braking (gives natural leg stride inertia!)
     const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
-    const maxPlayerSpeed = 3.4 * hero.speedStat;
+    const maxPlayerSpeed = 2.95 * hero.speedStat;
     const dxP = s.playerTargetX - s.playerX;
     const desiredVelP = clamp(dxP * 9.5, -1, 1) * maxPlayerSpeed;
     s.playerVelX += clamp(desiredVelP - s.playerVelX, -22 * dt, 22 * dt);
@@ -1258,25 +1289,24 @@ export class MatchEngine {
       this.stepAudioCooldown = 0.22;
     }
 
-    // Realistic CPU footwork with human read-delay, fatigue, and athletic acceleration!
+    // Realistic pro CPU footwork: fast enough to chase down 1 wide ball, vulnerable to sustained 1-2-3 corner pressure!
     const opp = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
-    const maxOppSpeed = lerp(1.28, 1.82, s.difficulty) * opp.speedStat * (1 - this.cpuFatigue);
+    const maxOppSpeed = lerp(1.72, 2.26, s.difficulty) * opp.speedStat * (1 - this.cpuFatigue);
     if (s.phase === 'receive') {
-      // Gently drift back toward center while waiting for player's return
-      s.opponentTargetX = lerp(s.opponentTargetX, 0, dt * 1.15);
+      // Pro recovery back toward center while watching your preparation
+      s.opponentTargetX = lerp(s.opponentTargetX, 0, dt * 1.45);
       this.cpuDelayRemaining = 0;
     } else if (s.phase === 'flight' && this.cpuDelayRemaining > 0) {
       this.cpuDelayRemaining = Math.max(0, this.cpuDelayRemaining - dt);
     }
 
     if (s.phase === 'flight' && this.cpuDelayRemaining > 0) {
-      // CPU is still reading your shot direction before exploding into a sprint!
       s.opponentVelX = lerp(s.opponentVelX, 0, Math.min(1, dt * 12));
       s.opponentX = clamp(s.opponentX + s.opponentVelX * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
     } else {
       const dxO = s.opponentTargetX - s.opponentX;
-      const desiredVelO = clamp(dxO * 7.5, -1, 1) * maxOppSpeed;
-      s.opponentVelX += clamp(desiredVelO - s.opponentVelX, -15 * dt, 15 * dt);
+      const desiredVelO = clamp(dxO * 8.5, -1, 1) * maxOppSpeed;
+      s.opponentVelX += clamp(desiredVelO - s.opponentVelX, -18 * dt, 18 * dt);
       const stepO = s.opponentVelX * dt;
       if (Math.abs(dxO) < 0.005 || (stepO * dxO > 0 && Math.abs(stepO) >= Math.abs(dxO))) {
         s.opponentX = s.opponentTargetX;
@@ -1327,8 +1357,10 @@ export class MatchEngine {
     const bounceSlow =
       b.incoming && b.u >= b.bounceU && !s.queuedSwing
         ? s.tutorialActive
-          ? 0.68
-          : 0.86
+          ? 0.70
+          : this.lastIncomingAttack
+            ? 0.95
+            : 0.88
         : 1.0;
     b.u = Math.min(1.0, b.u + (dt * bounceSlow) / b.duration);
     const pos = sampleBallPosition(b, b.u);
