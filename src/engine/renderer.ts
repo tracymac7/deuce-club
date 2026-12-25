@@ -1027,9 +1027,9 @@ export class CourtRenderer {
     const sbW = isPro ? 222 : 204;
     const sbH = 68;
     ctx.save();
-    ctx.fillStyle = 'rgba(8, 19, 20, 0.82)';
-    ctx.strokeStyle = isPro ? 'rgba(255, 215, 102, 0.42)' : 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = 1;
+    ctx.fillStyle = 'rgba(28, 13, 18, 0.86)';
+    ctx.strokeStyle = isPro ? 'rgba(247, 203, 103, 0.72)' : 'rgba(247, 203, 103, 0.34)';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(sbX, sbY, sbW, sbH, 14);
     ctx.fill();
@@ -1047,7 +1047,7 @@ export class CourtRenderer {
       showProBadge = false
     ): void => {
       if (serving) {
-        ctx.fillStyle = '#c8ff2e';
+        ctx.fillStyle = '#f7cb67';
         ctx.beginPath();
         ctx.arc(sbX + 16, y, 3.5, 0, Math.PI * 2);
         ctx.fill();
@@ -1055,34 +1055,34 @@ export class CourtRenderer {
       ctx.font = '700 13px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = highlight ? '#ffffff' : 'rgba(230, 240, 242, 0.82)';
+      ctx.fillStyle = highlight ? '#fffaf4' : 'rgba(246, 232, 222, 0.84)';
       ctx.fillText(name, sbX + 28, y);
 
       if (showProBadge) {
         const nameW = ctx.measureText(name).width;
         const bx = sbX + 34 + nameW;
         const by = y - 8;
-        ctx.fillStyle = 'rgba(255, 215, 102, 0.22)';
-        ctx.strokeStyle = 'rgba(255, 215, 102, 0.78)';
+        ctx.fillStyle = 'rgba(217, 38, 56, 0.35)';
+        ctx.strokeStyle = 'rgba(247, 203, 103, 0.85)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(bx, by, 34, 16, 8);
         ctx.fill();
         ctx.stroke();
         ctx.font = '900 9.5px system-ui, -apple-system, sans-serif';
-        ctx.fillStyle = '#ffe285';
+        ctx.fillStyle = '#ffe394';
         ctx.textAlign = 'center';
         ctx.fillText('PRO', bx + 17, y + 0.5);
       }
 
       ctx.font = '900 16px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillStyle = score === 'AD' || score === 'WIN' ? '#c8ff2e' : '#ffffff';
+      ctx.fillStyle = score === 'AD' || score === 'WIN' ? '#f7cb67' : '#fffaf4';
       ctx.fillText(score, sbX + sbW - 14, y);
     };
 
     drawScoreRow(sbY + 22, opp.name, oppScore, !state.serveByPlayer, state.advantage < 0, false);
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.strokeStyle = 'rgba(247, 203, 103, 0.16)';
     ctx.beginPath();
     ctx.moveTo(sbX + 12, sbY + 35);
     ctx.lineTo(sbX + sbW - 12, sbY + 35);
@@ -1093,14 +1093,14 @@ export class CourtRenderer {
     // 2. Rally Counter Pill (bottom-left)
     if (state.rally > 0) {
       ctx.save();
-      ctx.fillStyle = 'rgba(8, 19, 20, 0.78)';
-      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillStyle = 'rgba(28, 13, 18, 0.84)';
+      ctx.strokeStyle = 'rgba(247, 203, 103, 0.36)';
       ctx.beginPath();
       ctx.roundRect(18, h - 54, 92, 34, 17);
       ctx.fill();
       ctx.stroke();
       ctx.font = '800 13px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#c8ff2e';
+      ctx.fillStyle = '#f7cb67';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(`${state.rally} 回击`, 64, h - 37);
@@ -1115,17 +1115,17 @@ export class CourtRenderer {
       const bx = (w - barW) * 0.5;
       const by = hudY - 26;
       ctx.save();
-      ctx.fillStyle = 'rgba(8, 18, 20, 0.75)';
+      ctx.fillStyle = 'rgba(24, 12, 16, 0.8)';
       ctx.beginPath();
       ctx.roundRect(bx, by, barW, barH, 4);
       ctx.fill();
 
       // Sweet zone indicator highlight on bar
-      ctx.fillStyle = 'rgba(200, 255, 46, 0.25)';
+      ctx.fillStyle = 'rgba(247, 203, 103, 0.28)';
       ctx.fillRect(bx + barW * 0.45, by, barW * 0.42, barH);
 
       const isOutRisk = Boolean(state.aimPlan?.call.out);
-      const fillCol = isOutRisk ? '#ff5d54' : state.chargeLevel > 0.88 ? '#ffe24c' : '#c8ff2e';
+      const fillCol = isOutRisk ? '#ff5d54' : state.chargeLevel > 0.88 ? '#ffe27a' : '#e63946';
       ctx.fillStyle = fillCol;
       ctx.beginPath();
       ctx.roundRect(bx, by, barW * clamp(state.chargeLevel), barH, 4);
@@ -1140,7 +1140,7 @@ export class CourtRenderer {
         w * 0.5,
         hudY,
         state.lastWon ? `得分 · ${state.pointReason}` : `失分 · ${state.pointReason}`,
-        state.lastWon ? '#c8ff2e' : '#ff7b72'
+        state.lastWon ? '#f7cb67' : '#ff8c94'
       );
     } else if (state.duelMode && state.phase === 'await') {
       this.drawBottomPill(
@@ -1148,10 +1148,10 @@ export class CourtRenderer {
         w * 0.5,
         hudY,
         state.rally === 0 ? '等待好友发球…' : '等待好友回击…',
-        '#c8ff2e'
+        '#f7cb67'
       );
     } else if (state.shotToastAge > 0 && state.shotToast) {
-      this.drawBottomPill(ctx, w * 0.5, hudY, state.shotToast, '#eef6f7');
+      this.drawBottomPill(ctx, w * 0.5, hudY, state.shotToast, '#fff8ee');
     } else if (state.tutorialActive && !state.tutorialDismissed && state.phase === 'receive') {
       const b = state.ball;
       const foot = evaluateFootwork(state.playerX, state.nextEndX, state.racketId, state.heroId);
@@ -1161,8 +1161,8 @@ export class CourtRenderer {
       const px = w * 0.5 - pillW * 0.5;
       const py = hudY - 17;
       ctx.save();
-      ctx.fillStyle = 'rgba(8, 19, 20, 0.84)';
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillStyle = 'rgba(28, 13, 18, 0.88)';
+      ctx.strokeStyle = 'rgba(247, 203, 103, 0.34)';
       ctx.beginPath();
       ctx.roundRect(px, py, pillW, 34, 17);
       ctx.fill();
@@ -1172,7 +1172,7 @@ export class CourtRenderer {
       labels.forEach((lbl, i) => {
         const sx = px + segW * i;
         if (i === step) {
-          ctx.fillStyle = '#c8ff2e';
+          ctx.fillStyle = '#d92638';
           ctx.beginPath();
           ctx.roundRect(sx + 3, py + 3, segW - 6, 28, 14);
           ctx.fill();
@@ -1180,14 +1180,14 @@ export class CourtRenderer {
         ctx.font = '700 12px system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = i === step ? '#0b1817' : 'rgba(235, 244, 245, 0.72)';
+        ctx.fillStyle = i === step ? '#fffaf5' : 'rgba(246, 232, 222, 0.74)';
         ctx.fillText(lbl, sx + segW * 0.5, py + 17.5);
       });
       ctx.restore();
 
       if (b && !foot.ready) {
         const hint = b.endX > state.playerX ? '向右拖拽到正手位 →' : '← 向左拖拽到反手位';
-        this.drawBottomPill(ctx, w * 0.5, hudY + 38, hint, '#eef6f7');
+        this.drawBottomPill(ctx, w * 0.5, hudY + 38, hint, '#fff8ee');
       }
     }
   }
@@ -1203,8 +1203,8 @@ export class CourtRenderer {
     ctx.font = '700 13px system-ui, -apple-system, sans-serif';
     const tw = ctx.measureText(text).width;
     const pw = Math.max(120, tw + 34);
-    ctx.fillStyle = 'rgba(8, 19, 20, 0.84)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillStyle = 'rgba(28, 13, 18, 0.88)';
+    ctx.strokeStyle = 'rgba(247, 203, 103, 0.34)';
     ctx.beginPath();
     ctx.roundRect(cx - pw * 0.5, cy - 17, pw, 34, 17);
     ctx.fill();

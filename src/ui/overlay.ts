@@ -4,8 +4,8 @@ import type { MatchEngine } from '../engine/match';
 import type { PanelId } from '../types';
 
 const TENNIS_BALL_SVG = `<svg class="brand-ball" viewBox="0 0 64 64" fill="none">
-  <circle cx="32" cy="32" r="28" fill="#c8ff2e"/>
-  <path d="M12 20 C25 25 25 39 12 44 M52 20 C39 25 39 39 52 44" stroke="#0d1c19" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="28" fill="#f7cb67"/>
+  <path d="M12 20 C25 25 25 39 12 44 M52 20 C39 25 39 39 52 44" stroke="#b8182b" stroke-width="4.5" stroke-linecap="round"/>
 </svg>`;
 
 const RACKET_ICON_SVG = (color: string) => `<svg width="34" height="34" viewBox="0 0 40 40" fill="none">
@@ -232,7 +232,7 @@ export class UIOverlay {
     const win = s.advantage > 0;
     const rival = s.rival;
     const rivalLine = rival
-      ? `<div class="modal-footnote" style="margin-bottom:14px;color:#c8ff2e;">
+      ? `<div class="modal-footnote" style="margin-bottom:14px;color:var(--gold);">
           PK 对照：好友最高球速 ${rival.topSpeed} km/h · 甜点 ${rival.perfects} 次 · 最长 ${rival.bestRally} 拍
         </div>`
       : '';
@@ -302,7 +302,7 @@ export class UIOverlay {
           ? `<button class="option-row ${current === 6 ? 'active' : ''}" style="margin-bottom:12px;" data-act="pick:cpu:6">
               <div class="swatch-box" style="background:linear-gradient(135deg,#c91e36,#7a1026);font-size:22px;">❄</div>
               <div class="option-main">
-                <div class="option-name">雪夜老人 <span class="option-pill" style="background:rgba(200,255,46,0.2);color:var(--volt);">圣诞特邀</span></div>
+                <div class="option-name">雪夜老人 <span class="option-pill" style="background:rgba(217,38,56,0.28);color:#ffd88a;">圣诞特邀</span></div>
                 <div class="option-desc">圣诞限定传奇对手 · 经典单反 · 搭配雪夜灯光球场</div>
               </div>
             </button>`
@@ -352,7 +352,7 @@ export class UIOverlay {
               <span style="font-size:12px;font-weight:800;">❄ 雪夜</span>
             </div>
             <div class="option-main">
-              <div class="option-name">滨江老船厂 · 圣诞雪夜 <span class="option-pill" style="background:rgba(200,255,46,0.2);color:var(--volt);">圣诞默认</span></div>
+              <div class="option-name">滨江老船厂 · 圣诞雪夜 <span class="option-pill" style="background:rgba(217,38,56,0.28);color:#ffd88a;">圣诞默认</span></div>
               <div class="option-desc">漫天飘雪 · 滨江暖灯 · 圣诞限定硬地球场</div>
             </div>
           </button>`
@@ -443,7 +443,7 @@ export class UIOverlay {
               const act = k === '清除' ? 'join:del' : k === '加入' ? 'join:go' : `join:num:${k}`;
               const style =
                 k === '加入'
-                  ? 'background:var(--volt);color:#0b1815;font-weight:900;'
+                  ? 'background:linear-gradient(135deg,#d92638,#a91426);color:#fffaf5;font-weight:900;'
                   : '';
               return `<button class="keypad-btn" style="${style}" data-act="${act}">${k}</button>`;
             })
@@ -545,7 +545,7 @@ export class UIOverlay {
         <div class="wallet-summary">
           <div>
             <div style="font-size:12px;color:var(--text-muted);">剩余局数</div>
-            <div style="font-size:24px;font-weight:900;color:${w.isPro ? '#ffe285' : 'var(--volt)'};">
+            <div style="font-size:24px;font-weight:900;color:${w.isPro ? '#ffe285' : 'var(--gold)'};">
               ${w.isPro ? '★ 无限' : `${m.getTotalMatchesLeft()} 局`}
             </div>
           </div>
