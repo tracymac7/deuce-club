@@ -1,4 +1,4 @@
-import { PLAYERS, RACKETS, SURFACES } from '../data';
+import { PLAYERS, RACKETS, SURFACES, isWinterEventWindow } from '../data';
 import { generateRoomCode } from '../engine/multiplayer';
 import type { MatchEngine } from '../engine/match';
 import type { PanelId } from '../types';
@@ -57,9 +57,11 @@ export class UIOverlay {
   public render(): void {
     const s = this.engine.state;
     const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
-    const opp = PLAYERS[s.cpuId] ?? PLAYERS[0];
+    const activeOppId = s.holiday ? s.winterCpuId : s.cpuId;
+    const opp = PLAYERS[activeOppId] ?? PLAYERS[0];
     const racket = RACKETS[s.racketId] ?? RACKETS[0];
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
+    const inChristmas = isWinterEventWindow();
 
     let html = '';
 
@@ -100,7 +102,7 @@ export class UIOverlay {
         <div class="hero-block">
           <div class="hero-kicker">
             <span class="hero-bars"><span></span><span></span><span></span></span>
-            <span>决胜两分</span>
+            <span>${s.holiday ? '决胜两分 · 圣诞雪夜限定' : '决胜两分'}</span>
           </div>
           <h1 class="hero-title">DEUCE</h1>
 
@@ -109,7 +111,7 @@ export class UIOverlay {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
                 <circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 5 5"/>
               </svg>
-              单机比赛
+              ${s.holiday ? '开始雪夜单机' : '单机比赛'}
             </button>
             <button class="btn-secondary" data-act="open:duel">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -139,7 +141,11 @@ export class UIOverlay {
           </button>
 
           <button class="dock-item" data-act="open:cpu">
-            <img class="dock-avatar" src="./assets/p${opp.id}.jpg" alt="${opp.name}" />
+            ${
+              opp.winterGuest
+                ? `<div class="dock-avatar" style="background:linear-gradient(135deg,#c91e36,#7a1026);display:grid;place-items:center;font-size:21px;border-color:#ffd778;">❄</div>`
+                : `<img class="dock-avatar" src="./assets/p${opp.id}.jpg" alt="${opp.name}" />`
+            }
             <div class="dock-meta">
               <div class="dock-label">对手</div>
               <div class="dock-value">${opp.name}</div>
@@ -157,12 +163,18 @@ export class UIOverlay {
           </button>
 
           <button class="dock-item" data-act="open:surface">
-            <div class="dock-thumb" style="background: linear-gradient(135deg, ${surface.courtBands[0]}, ${surface.courtBands[1]});">
-              <span style="font-size:11px;font-weight:800;letter-spacing:.08em;color:#fff;">${surface.name}</span>
+            <div class="dock-thumb" style="background: ${
+              s.holiday
+                ? 'linear-gradient(135deg, #273475, #8e1d3b)'
+                : `linear-gradient(135deg, ${surface.courtBands[0]}, ${surface.courtBands[1]})`
+            };">
+              <span style="font-size:11px;font-weight:800;letter-spacing:.08em;color:#fff;">${
+                s.holiday ? '❄ 雪夜' : surface.name
+              }</span>
             </div>
             <div class="dock-meta">
               <div class="dock-label">场地</div>
-              <div class="dock-value">${surface.venueName}</div>
+              <div class="dock-value">${s.holiday ? `${surface.venueName} · 雪夜` : surface.venueName}</div>
             </div>
           </button>
         </div>
@@ -265,7 +277,17 @@ export class UIOverlay {
     if (panel === 'hero' || panel === 'cpu') {
       const isHero = panel === 'hero';
       title = isHero ? '选择球员' : '选择对手';
-      const current = isHero ? s.heroId : s.cpuId;
+      const current = isHero ? s.heroId : s.holiday ? s.winterCpuId : s.cpuId;
+      const santaBanner =
+        !isHero && isWinterEventWindow()
+          ? `<button class="option-row ${current === 6 ? 'active' : ''}" style="margin-bottom:12px;" data-act="pick:cpu:6">
+              <div class="swatch-box" style="background:linear-gradient(135deg,#c91e36,#7a1026);font-size:22px;">❄</div>
+              <div class="option-main">
+                <div class="option-name">雪夜老人 <span class="option-pill" style="background:rgba(200,255,46,0.2);color:var(--volt);">圣诞特邀</span></div>
+                <div class="option-desc">圣诞限定传奇对手 · 经典单反 · 搭配雪夜灯光球场</div>
+              </div>
+            </button>`
+          : '';
       const cards = PLAYERS.slice(0, 6)
         .map(
           (p) => `
@@ -278,8 +300,9 @@ export class UIOverlay {
         )
         .join('');
       body = `
+        ${santaBanner}
         <div class="player-grid">${cards}</div>
-        <div class="modal-footnote">正手与反手由站位自动决定 · 罗杰支持单手反拍动作</div>`;
+        <div class="modal-footnote">正手与反手由站位自动决定 · 罗杰与雪夜老人支持单手反拍动作</div>`;
     } else if (panel === 'racket') {
       title = '选择球拍';
       body = `<div class="option-stack">${RACKETS.map(
@@ -296,9 +319,20 @@ export class UIOverlay {
       ).join('')}</div>`;
     } else if (panel === 'surface') {
       title = '选择球场';
-      body = `<div class="option-stack">${SURFACES.map(
+      const winterRow = isWinterEventWindow()
+        ? `<button class="option-row ${s.holiday ? 'active' : ''}" data-act="pick:surface:winter">
+            <div class="swatch-box" style="background: linear-gradient(135deg, #273475, #8e1d3b);">
+              <span style="font-size:12px;font-weight:800;">❄ 雪夜</span>
+            </div>
+            <div class="option-main">
+              <div class="option-name">滨江老船厂 · 圣诞雪夜 <span class="option-pill" style="background:rgba(200,255,46,0.2);color:var(--volt);">圣诞默认</span></div>
+              <div class="option-desc">漫天飘雪 · 滨江暖灯 · 圣诞限定硬地球场</div>
+            </div>
+          </button>`
+        : '';
+      body = `<div class="option-stack">${winterRow}${SURFACES.map(
         (sf) => `
-        <button class="option-row ${sf.id === s.surfaceId ? 'active' : ''}" data-act="pick:surface:${sf.id}">
+        <button class="option-row ${!s.holiday && sf.id === s.surfaceId ? 'active' : ''}" data-act="pick:surface:${sf.id}">
           <div class="swatch-box" style="background: linear-gradient(135deg, ${sf.courtBands[0]}, ${sf.courtBands[1]});">
             <span style="font-size:12px;font-weight:800;">${sf.name}</span>
           </div>
@@ -540,7 +574,7 @@ export class UIOverlay {
     }
     if (act === 'start:solo') {
       this.activePanel = '';
-      e.startSoloMatch(false);
+      e.startSoloMatch(s.holiday);
       this.render();
       return;
     }
@@ -587,12 +621,32 @@ export class UIOverlay {
     }
     if (act.startsWith('pick:')) {
       const [, kind, valStr] = act.split(':');
-      const val = Number(valStr);
       e.audio.play('select');
+      if (kind === 'surface' && valStr === 'winter') {
+        s.holiday = true;
+        s.surfaceId = 3;
+        e.savePrefs();
+        this.activePanel = '';
+        this.render();
+        return;
+      }
+      const val = Number(valStr);
       if (kind === 'hero') s.heroId = val;
-      if (kind === 'cpu') s.cpuId = val;
+      if (kind === 'cpu') {
+        if (val === 6) {
+          s.winterCpuId = 6;
+          s.holiday = true;
+          s.surfaceId = 3;
+        } else {
+          s.cpuId = val;
+          s.winterCpuId = val;
+        }
+      }
       if (kind === 'racket') s.racketId = val;
-      if (kind === 'surface') s.surfaceId = val;
+      if (kind === 'surface') {
+        s.holiday = false;
+        s.surfaceId = val;
+      }
       if (kind === 'winterCpu') {
         s.winterCpuId = val;
         this.render();

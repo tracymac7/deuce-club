@@ -4,6 +4,7 @@ import {
   RACKETS,
   SURFACES,
   getComboTier,
+  isWinterEventWindow,
 } from '../data';
 import { CourtAudio } from './audio';
 import {
@@ -67,18 +68,19 @@ export class MatchEngine {
     this.onStateEvent = onStateEvent;
     this.stats = this.loadStats();
     const prefs = this.loadPrefs();
+    const inChristmas = isWinterEventWindow();
 
     this.state = {
       scene: 'menu',
       phase: 'toss',
       clock: 0,
       paused: false,
-      holiday: false,
+      holiday: inChristmas,
       heroId: prefs.heroId,
       cpuId: prefs.cpuId,
       winterCpuId: 6,
       racketId: prefs.racketId,
-      surfaceId: prefs.surfaceId,
+      surfaceId: inChristmas ? 3 : prefs.surfaceId,
 
       advantage: 0,
       pointsPlayed: 0,
@@ -221,7 +223,7 @@ export class MatchEngine {
     return this.state.holiday ? this.state.winterCpuId : this.state.cpuId;
   }
 
-  public startSoloMatch(holiday = false): void {
+  public startSoloMatch(holiday = this.state.holiday): void {
     this.closeDuel();
     const s = this.state;
     s.holiday = holiday;

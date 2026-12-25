@@ -253,5 +253,5 @@ export function getComboTier(combo: number): ComboTier {
 export function isWinterEventWindow(now = new Date()): boolean {
   const m = now.getMonth() + 1;
   const d = now.getDate();
-  return (m === 12 && d >= 10) || (m === 1 && d <= 15);
+  return (m === 12 && d >= 15) || (m === 1 && d <= 6);
 }
