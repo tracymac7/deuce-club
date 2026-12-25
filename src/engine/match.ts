@@ -233,7 +233,7 @@ export class MatchEngine {
       rival && s.sameServe ? rival.seed : Math.floor(Math.random() * 1_000_000_000);
     s.difficulty = rival
       ? rival.difficulty
-      : clamp(0.46 + this.stats.currentStreak * 0.055 - (this.stats.losses > 0 && this.stats.wins === 0 ? 0.06 : 0), 0.32, 0.85);
+      : clamp(0.40 + this.stats.currentStreak * 0.06 - (this.stats.losses > 0 && this.stats.currentStreak === 0 ? Math.min(0.12, this.stats.losses * 0.05) : 0), 0.28, 0.84);
     this.resetMatchState();
     this.beginPoint();
     this.audio.unlock();
@@ -700,11 +700,30 @@ export class MatchEngine {
     }
   }
 
-  /** Map screen X cleanly 1:1 onto the projected near baseline width */
+  /**
+   * Map screen X smoothly onto the near baseline with calmer sensitivity (~1.3x wider travel)
+   * and gentle magnetic settling inside the active forehand/backhand sweet-spot rings so
+   * players don't twitch-overshoot past their stance.
+   */
   private screenXToCourtX(x: number, viewportW: number): number {
     const isPortrait = window.innerHeight > viewportW * 1.05;
     const nearHalfW = Math.min(viewportW * (isPortrait ? 0.45 : 0.375), 510);
-    return clamp((x - viewportW * 0.5) / Math.max(120, nearHalfW), -COURT_LIMIT_X, COURT_LIMIT_X);
+    // 1.32x gentler lateral gain prevents twitchy overshooting on both mouse and touch
+    const raw = clamp((x - viewportW * 0.5) / Math.max(155, nearHalfW * 1.32), -COURT_LIMIT_X, COURT_LIMIT_X);
+    const s = this.state;
+    if (s.phase === 'receive' && s.ball) {
+      const foot = evaluateFootwork(raw, s.nextEndX, s.racketId, s.heroId);
+      const dFH = Math.abs(raw - foot.forehandX);
+      const dBH = Math.abs(raw - foot.backhandX);
+      const snapRadius = 0.14;
+      if (dFH < snapRadius && dFH <= dBH) {
+        return lerp(raw, foot.forehandX, 0.48 * (1 - dFH / snapRadius));
+      }
+      if (dBH < snapRadius) {
+        return lerp(raw, foot.backhandX, 0.48 * (1 - dBH / snapRadius));
+      }
+    }
+    return raw;
   }
 
   /** Compute shot aim & depth from drag/swipe vector */
@@ -753,10 +772,12 @@ export class MatchEngine {
     if (this.pointer || s.queuedSwing) return;
 
     const foot = evaluateFootwork(s.playerX, s.nextEndX, s.racketId, s.heroId);
-    // If player is already standing comfortably in hitting range, clicking to charge/swipe won't jerk them out of position!
-    const planted = s.phase === 'receive' && foot.ready && (s.ball?.u ?? 0) > 0.28;
+    // Keep stance anchored if already near hitting range so pressing down to charge never jerks feet away!
+    const planted = s.phase === 'receive' && (foot.ready || foot.stretch) && (s.ball?.u ?? 0) > 0.22;
     if (!planted) {
-      s.playerTargetX = this.screenXToCourtX(x, viewportW);
+      const target = this.screenXToCourtX(x, viewportW);
+      // Blend smoothly on initial tap instead of snapping violently across court
+      s.playerTargetX = lerp(s.playerX, target, 0.72);
     }
 
     this.pointer = {
@@ -791,20 +812,25 @@ export class MatchEngine {
       if (dyUp >= 14 && s.phase === 'receive') {
         ptr.swiping = true;
       } else {
-        if (ptr.planted && Math.abs(x - ptr.startX) > 14) {
+        if (ptr.planted && Math.abs(x - ptr.startX) > 20) {
           ptr.planted = false;
         }
         if (!ptr.planted) {
           // CRITICAL: Only shift horizontal footwork & update anchor when moving predominantly sideways or downward!
           // NEVER reset startY when moving upward, or smooth 60/120Hz human swipes get swallowed frame-by-frame!
-          const mostlyHorizontal = Math.abs(stepDx) > Math.max(1.5, Math.abs(stepDy) * 1.45);
+          const mostlyHorizontal = Math.abs(stepDx) > Math.max(2.0, Math.abs(stepDy) * 1.5);
           const movingDown = y >= ptr.startY;
           if (mostlyHorizontal || movingDown || s.phase !== 'receive') {
             ptr.startX = x;
             if (movingDown || s.phase !== 'receive') {
               ptr.startY = y;
             }
-            s.playerTargetX = this.screenXToCourtX(x, viewportW);
+            // Apply damped relative steering so fine micro-adjustments feel calm & controllable
+            const isPortrait = window.innerHeight > viewportW * 1.05;
+            const dragSpan = Math.max(180, Math.min(viewportW * (isPortrait ? 0.45 : 0.375), 510) * 1.38);
+            const relTarget = clamp(s.playerTargetX + stepDx / dragSpan, -COURT_LIMIT_X, COURT_LIMIT_X);
+            const absTarget = this.screenXToCourtX(x, viewportW);
+            s.playerTargetX = lerp(relTarget, absTarget, 0.25);
           }
         }
       }
@@ -1062,21 +1088,21 @@ export class MatchEngine {
     }
     this.lastShotTargetX = plan.targetX;
 
-    // Realistic pro CPU read & anticipation delay:
-    // Shot 1 (serve return) is closely read; real openings require wrong-footing or back-to-back corner combinations!
+    // Balanced pro CPU read & anticipation delay:
+    // Shot 1 is read cleanly so single-shot cheese rarely wins; Shot 2+ corner combos & wrong-footing open clear winners!
     const lateralDelta = Math.abs(endX - s.opponentX);
     const wrongFooted =
-      Math.abs(s.opponentVelX) > 0.35 && Math.sign(s.opponentVelX) !== Math.sign(endX - s.opponentX);
+      Math.abs(s.opponentVelX) > 0.32 && Math.sign(s.opponentVelX) !== Math.sign(endX - s.opponentX);
     this.cpuDelayRemaining =
       s.rally <= 1
-        ? 0.045 + (res.isSweet ? 0.025 : 0)
-        : 0.075 +
-          (res.isSweet ? 0.045 : 0) +
-          (wrongFooted ? 0.085 : 0) +
-          clamp(lateralDelta * 0.032, 0, 0.06) +
-          (plan.power > 0.82 ? 0.03 : 0);
-    // Gradual realistic rally fatigue — takes 4-7 hard shots to truly wear the opponent down
-    this.cpuFatigue = Math.min(0.22, this.cpuFatigue + (lateralDelta > 0.85 ? 0.032 : 0.01));
+        ? 0.065 + (res.isSweet ? 0.03 : 0)
+        : 0.095 +
+          (res.isSweet ? 0.055 : 0) +
+          (wrongFooted ? 0.095 : 0) +
+          clamp(lateralDelta * 0.042, 0, 0.075) +
+          (plan.power > 0.78 ? 0.035 : 0);
+    // Realistic rally fatigue — 3-5 angled shots visibly wear down the CPU's recovery speed
+    this.cpuFatigue = Math.min(0.28, this.cpuFatigue + (lateralDelta > 0.72 ? 0.048 : 0.02));
 
     s.phase = 'flight';
     s.opponentTargetX = clamp(endX - Math.sign(endX - s.opponentX || 1) * 0.25, -COURT_LIMIT_X, COURT_LIMIT_X);
@@ -1107,8 +1133,8 @@ export class MatchEngine {
 
     const cpu = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
     const dist = Math.abs(b.endX - s.opponentX);
-    // Pro-level athletic reach (~0.48-0.56): single wide shots stretch the CPU; true 1-2 corner combos beat them cleanly!
-    const reachLimit = clamp((0.45 + s.difficulty * 0.12) * cpu.speedStat, 0.48, 0.57);
+    // Goldilocks athletic reach (~0.43-0.51): CPU tracks down 1 wide ball, but gets cleanly beaten by 2-3 shot corner combinations!
+    const reachLimit = clamp((0.41 + s.difficulty * 0.10) * cpu.speedStat, 0.43, 0.51);
 
     // 1. Outright Clean Winner — CPU physically couldn't reach the open corner in time!
     if (dist > reachLimit) {
@@ -1127,17 +1153,17 @@ export class MatchEngine {
       return;
     }
 
-    // 2. Stretched lunge or sustained sweet-spot combo pressure (only after rally >= 3 so 1-2 shot points aren't freebies!)
-    const stretched = dist > reachLimit * 0.74;
-    const sustainedCombo = s.combo >= 2 && b.sweetShot && Math.abs(b.bounceX) >= 0.58;
+    // 2. Stretched lunge or well-placed sweet-spot drive (from rally >= 2) forces realistic errors!
+    const stretched = dist > reachLimit * 0.68;
+    const sharpSweet = b.sweetShot && (Math.abs(b.bounceX) >= 0.52 || b.speedKmh >= 162);
     const pressureErrorChance =
-      (stretched ? 0.20 : 0) +
-      (sustainedCombo ? 0.14 : 0) +
-      (b.speedKmh >= 180 ? 0.10 : 0) +
-      Math.max(0, s.rally - 5) * 0.035 -
-      s.difficulty * 0.10;
+      (stretched ? 0.26 : 0) +
+      (sharpSweet ? 0.18 : 0) +
+      (s.combo >= 2 ? 0.12 : 0) +
+      Math.max(0, s.rally - 4) * 0.04 -
+      s.difficulty * 0.12;
 
-    if (s.rally >= 3 && (stretched || sustainedCombo) && Math.random() < clamp(pressureErrorChance, 0, 0.44)) {
+    if (s.rally >= 2 && (stretched || sharpSweet || s.rally >= 6) && Math.random() < clamp(pressureErrorChance, 0, 0.52)) {
       s.opponentSwingAt = s.clock;
       s.opponentSide = b.endX >= s.opponentX ? 1 : -1;
       this.audio.play('hit', s.surfaceId);
@@ -1161,66 +1187,64 @@ export class MatchEngine {
     this.audio.play('hit', s.surfaceId);
     this.spawnParticles(b.endX, 0, b.endH, '#f5ff8a', 10);
 
-    // Tactical CPU response:
-    // - If stretched out wide -> defensive medium/short ball (your chance to finish the 1-2 punch!)
-    // - If you gave a weak/center ball (dist < 0.24 or speed < 145) after rally >= 2 -> CPU steps in and ATTACKS your open corner!
+    // Balanced CPU response: readable rhythm with fair counter-attacks when you leave center sitters
     const isWarmup = s.rally <= 1;
     const isWeakSave = stretched;
-    const cpuComfortable = !stretched && dist < 0.26 && (!b.sweetShot || b.speedKmh < 152);
+    const cpuComfortable = !stretched && dist < 0.24 && (!b.sweetShot || b.speedKmh < 146);
     const attackChance =
       isWarmup || isWeakSave
         ? 0
         : clamp(
-            0.28 +
-              s.difficulty * 0.30 +
-              (cpuComfortable ? 0.28 : 0) +
-              Math.min(3, this.repeatAimCount) * 0.16,
-            0.22,
-            0.85
+            0.14 +
+              s.difficulty * 0.22 +
+              (cpuComfortable ? 0.16 : 0) +
+              Math.min(3, this.repeatAimCount) * 0.12,
+            0.10,
+            0.52
           );
     const isAttack = Math.random() < attackChance;
     this.lastIncomingAttack = isAttack;
 
-    const openSide = s.playerX > 0.08 ? -1 : s.playerX < -0.08 ? 1 : Math.random() < 0.5 ? -1 : 1;
+    const openSide = s.playerX > 0.12 ? -1 : s.playerX < -0.12 ? 1 : Math.random() < 0.5 ? -1 : 1;
     const spread = isWeakSave
-      ? 0.36
+      ? 0.34
       : isWarmup
         ? 0.44
         : isAttack
-          ? lerp(0.76, 0.94, s.difficulty)
-          : lerp(0.54, 0.80, s.difficulty);
+          ? lerp(0.64, 0.86, s.difficulty)
+          : lerp(0.46, 0.72, s.difficulty);
     const targetSide = isWarmup
       ? Math.random() < 0.65
         ? -Math.sign(b.startX || 1)
         : openSide
-      : isAttack || Math.random() < 0.72
+      : isAttack || Math.random() < 0.62
         ? openSide
         : -openSide;
     const bounceX = clamp(
-      targetSide * (isWeakSave ? 0.16 + Math.random() * spread : isAttack ? lerp(0.62, 0.92, Math.random()) : 0.30 + Math.random() * spread),
-      -0.94,
-      0.94
+      targetSide * (isWeakSave ? 0.14 + Math.random() * spread : isAttack ? lerp(0.50, 0.84, Math.random()) : 0.24 + Math.random() * spread),
+      -0.90,
+      0.90
     );
     const bounceZ = isWeakSave
       ? lerp(0.58, 0.70, Math.random())
-      : lerp(0.72, isAttack ? 0.92 : 0.85, Math.random() * 0.65 + s.difficulty * 0.35);
-    const endX = clamp(bounceX + (bounceX - b.endX) * (isAttack ? 0.30 : 0.24), -1.04, 1.04);
+      : lerp(0.68, isAttack ? 0.86 : 0.82, Math.random() * 0.65 + s.difficulty * 0.35);
+    const endX = clamp(bounceX + (bounceX - b.endX) * (isAttack ? 0.24 : 0.20), -0.98, 0.98);
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
     const speedKmh = Math.round(
       lerp(
-        isWeakSave ? 102 : isWarmup ? 114 : isAttack ? 168 : 128,
-        isWeakSave ? 122 : isWarmup ? 136 : isAttack ? 196 : 160,
+        isWeakSave ? 100 : isWarmup ? 112 : isAttack ? 148 : 122,
+        isWeakSave ? 118 : isWarmup ? 132 : isAttack ? 174 : 150,
         s.difficulty * 0.6 + Math.random() * 0.4
       ) * cpu.powerStat
     );
     const rawDuration = isWeakSave
-      ? 1.32
+      ? 1.38
       : isWarmup
-        ? 1.26
+        ? 1.32
         : isAttack
-          ? lerp(0.94, 0.74, s.difficulty)
-          : lerp(1.18, 0.94, s.difficulty) - Math.min(0.10, s.rally * 0.012);
-    const duration = clamp(rawDuration * (0.94 + surface.bounceSpeed * 0.06), 0.72, 1.38);
+          ? lerp(1.12, 0.92, s.difficulty)
+          : lerp(1.30, 1.06, s.difficulty) - Math.min(0.08, s.rally * 0.01);
+    const duration = clamp(rawDuration * (0.94 + surface.bounceSpeed * 0.06), 0.88, 1.44);
 
     if (isWeakSave) {
       this.showShotToast('对手勉强防守！变线攻击空档');
@@ -1357,10 +1381,10 @@ export class MatchEngine {
       return;
     }
 
-    // Keyboard lateral steering
+    // Keyboard lateral steering (calm, controllable precision — no overshooting!)
     if (this.keys.left || this.keys.right) {
       const dir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-      s.playerTargetX = clamp(s.playerTargetX + dir * 2.9 * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
+      s.playerTargetX = clamp(s.playerTargetX + dir * 2.05 * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
     }
 
     // Update charge gauge
@@ -1368,27 +1392,27 @@ export class MatchEngine {
       s.chargeLevel = clamp((s.clock - s.chargeStartClock) / 0.62);
     }
 
-    // Smooth, athletic player footwork acceleration & braking (gives natural leg stride inertia!)
+    // Calm, weighty, non-twitchy player footwork with smooth acceleration & soft settle
     const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
-    const maxPlayerSpeed = 2.95 * hero.speedStat;
+    const maxPlayerSpeed = 2.48 * hero.speedStat;
     const dxP = s.playerTargetX - s.playerX;
-    const desiredVelP = clamp(dxP * 9.5, -1, 1) * maxPlayerSpeed;
-    s.playerVelX += clamp(desiredVelP - s.playerVelX, -22 * dt, 22 * dt);
+    const desiredVelP = clamp(dxP * 5.6, -1, 1) * maxPlayerSpeed;
+    s.playerVelX += clamp(desiredVelP - s.playerVelX, -13.5 * dt, 13.5 * dt);
     const stepP = s.playerVelX * dt;
-    if (Math.abs(dxP) < 0.004 || (stepP * dxP > 0 && Math.abs(stepP) >= Math.abs(dxP))) {
+    if (Math.abs(dxP) < 0.005 || (stepP * dxP > 0 && Math.abs(stepP) >= Math.abs(dxP))) {
       s.playerX = s.playerTargetX;
-      s.playerVelX = lerp(s.playerVelX, 0, Math.min(1, dt * 16));
+      s.playerVelX = lerp(s.playerVelX, 0, Math.min(1, dt * 13));
     } else {
       s.playerX = clamp(s.playerX + stepP, -COURT_LIMIT_X, COURT_LIMIT_X);
     }
-    if (Math.abs(s.playerVelX) > 1.25 && this.stepAudioCooldown <= 0) {
+    if (Math.abs(s.playerVelX) > 1.15 && this.stepAudioCooldown <= 0) {
       this.audio.play('steps', s.surfaceId);
-      this.stepAudioCooldown = 0.22;
+      this.stepAudioCooldown = 0.24;
     }
 
-    // Realistic pro CPU footwork: fast enough to chase down 1 wide ball, vulnerable to sustained 1-2-3 corner pressure!
+    // Balanced CPU footwork: returns single wide shots cleanly, opens up to 2-4 shot corner combos!
     const opp = PLAYERS[this.getActiveOpponentId()] ?? PLAYERS[0];
-    const maxOppSpeed = lerp(1.72, 2.26, s.difficulty) * opp.speedStat * (1 - this.cpuFatigue);
+    const maxOppSpeed = lerp(1.42, 1.92, s.difficulty) * opp.speedStat * (1 - this.cpuFatigue);
     if (s.phase === 'receive') {
       // Pro recovery back toward center while watching your preparation
       s.opponentTargetX = lerp(s.opponentTargetX, 0, dt * 1.45);
@@ -1454,10 +1478,10 @@ export class MatchEngine {
     const bounceSlow =
       b.incoming && b.u >= b.bounceU && !s.queuedSwing
         ? s.tutorialActive
-          ? 0.70
+          ? 0.68
           : this.lastIncomingAttack
-            ? 0.95
-            : 0.88
+            ? 0.90
+            : 0.84
         : 1.0;
     b.u = Math.min(1.0, b.u + (dt * bounceSlow) / b.duration);
     const pos = sampleBallPosition(b, b.u);
