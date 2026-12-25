@@ -16,12 +16,6 @@ export interface WalletState {
   claimedRefFrom: string;
   redeemedCodes: string[];
   duelBonusesToday: number;
-  /** Server-verified OPCPay reference once unlocked */
-  proOrderRef: string;
-  /** Current in-flight 32-hex order ID preserved across Alipay app redirect/return */
-  pendingOrderId: string;
-  /** Provider reference returned by Worker for pending order */
-  pendingReference: string;
 }
 
 export interface RedeemResult {
@@ -53,17 +47,6 @@ function makeRefCode(): string {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return `DC${out}`;
-}
-
-function makeOrderHex32(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replaceAll('-', '').toLowerCase();
-  }
-  let hex = '';
-  for (let i = 0; i < 32; i++) {
-    hex += Math.floor(Math.random() * 16).toString(16);
-  }
-  return hex;
 }
 
 const CODE_SALT = 'DEUCE_CLUB_PAY_V1_2026';
@@ -114,9 +97,6 @@ export class MonetizationManager {
       claimedRefFrom: '',
       redeemedCodes: [],
       duelBonusesToday: 0,
-      proOrderRef: '',
-      pendingOrderId: '',
-      pendingReference: '',
     };
     try {
       const raw = localStorage.getItem(WALLET_KEY);
@@ -276,42 +256,6 @@ export class MonetizationManager {
     return BILLING_CONFIG.duelMatchBonus;
   }
 
-  /** Get or generate a persistent 32-hex order ID so returning from Alipay checks the exact same order */
-  public getOrCreatePendingOrderId(overrideOrderId?: string | null): string {
-    if (overrideOrderId && /^[0-9a-f]{32}$/.test(overrideOrderId)) {
-      if (this.wallet.pendingOrderId !== overrideOrderId) {
-        this.wallet.pendingOrderId = overrideOrderId;
-        this.save();
-      }
-      return overrideOrderId;
-    }
-    if (/^[0-9a-f]{32}$/.test(this.wallet.pendingOrderId)) {
-      return this.wallet.pendingOrderId;
-    }
-    const created = makeOrderHex32();
-    this.wallet.pendingOrderId = created;
-    this.wallet.pendingReference = '';
-    this.save();
-    return created;
-  }
-
-  public setPendingReference(reference: string): void {
-    if (reference && this.wallet.pendingReference !== reference) {
-      this.wallet.pendingReference = reference;
-      this.save();
-    }
-  }
-
-  /** Apply a server-verified OPCPay Pro unlock grant */
-  public applyServerProGrant(reference: string): void {
-    this.wallet.isPro = true;
-    this.wallet.racketsUnlocked = true;
-    if (reference) this.wallet.proOrderRef = reference;
-    this.wallet.pendingOrderId = '';
-    this.wallet.pendingReference = '';
-    this.save();
-  }
-
   /** Redeem an offline signed activation code or promotional code */
   public redeemActivationCode(rawCode: string): RedeemResult {
     const code = rawCode.trim().toUpperCase();
@@ -336,7 +280,7 @@ export class MonetizationManager {
 
     const match = /^DC-(PRO|P20)-([A-Z0-9]{4})-([A-Z0-9]{4})$/.exec(code);
     if (!match) {
-      return { ok: false, message: '兑换码格式不正确（示例：DC-PRO-XXXX-XXXX）' };
+      return { ok: false, message: '兑换码格式不正确（示例：DC-PRO-XXXX-XXXX 或体验码 XMAS2026）' };
     }
     const [, tier, nonce, check] = match as unknown as [string, 'PRO' | 'P20', string, string];
     if (computeCodeChecksum(tier, nonce) !== check) {
@@ -351,7 +295,7 @@ export class MonetizationManager {
       return {
         ok: true,
         unlockedPro: true,
-        message: '激活成功！欢迎成为 DEUCE CLUB 永久 Pro 会员',
+        message: '兑换成功！已永久解锁 DEUCE CLUB Pro 无限畅玩与全套球拍',
       };
     }
 
@@ -360,14 +304,13 @@ export class MonetizationManager {
     return {
       ok: true,
       addedMatches: 20,
-      message: '兑换成功！已立即到账 +20 局永久畅玩能量',
+      message: '兑换成功！已立即到账 +20 局永久畅玩能量并解锁全套球拍',
     };
   }
 
   /**
    * Render a crisp 720×1080 editorial share poster WITH a real scannable QR code
-   * pointing to the player's referral link, and return both dataUrl & Blob for reliable
-   * inline preview, mobile long-press save, desktop download, and Web Share!
+   * pointing to the player's referral link.
    */
   public async renderSharePoster(state: MatchState, stats: CareerStats): Promise<RenderedPoster | null> {
     try {
@@ -379,7 +322,6 @@ export class MonetizationManager {
       const ctx = c.getContext('2d')!;
       const inviteUrl = this.getInviteUrl();
 
-      // Background dark pine gradient
       const bg = ctx.createLinearGradient(0, 0, W, H);
       bg.addColorStop(0, state.holiday ? '#101b3d' : '#081817');
       bg.addColorStop(0.55, '#0c2220');
@@ -387,7 +329,6 @@ export class MonetizationManager {
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Load cover photo softly into upper half (same-origin relative path, never taints canvas)
       await new Promise<void>((resolve) => {
         const img = new Image();
         img.onload = () => {
@@ -446,7 +387,6 @@ export class MonetizationManager {
         ctx.textAlign = 'left';
       }
 
-      // Main Headline
       const hero = PLAYERS[state.heroId] ?? PLAYERS[5];
       const surface = SURFACES[state.surfaceId] ?? SURFACES[3];
       ctx.fillStyle = '#c8ff2e';
@@ -461,7 +401,6 @@ export class MonetizationManager {
       ctx.font = '600 22px system-ui, sans-serif';
       ctx.fillText(`球员 ${hero.name} · ${surface.venueName}${state.holiday ? '（雪夜）' : ''}`, 54, 540);
 
-      // 4 Stat Cards
       const topSpeed = Math.max(state.topSpeed, stats.topSpeed);
       const bestRally = Math.max(state.bestRally, stats.bestRally);
       const cards: Array<[string, string]> = [
@@ -492,7 +431,6 @@ export class MonetizationManager {
         ctx.fillText(lbl, cx + 24, cy + 94);
       });
 
-      // Bottom Invite Footer with REAL scannable QR code
       ctx.fillStyle = 'rgba(200, 255, 46, 0.12)';
       ctx.strokeStyle = 'rgba(200, 255, 46, 0.45)';
       ctx.lineWidth = 1.5;
@@ -512,7 +450,6 @@ export class MonetizationManager {
       const shortUrl = inviteUrl.replace(/^https?:\/\//, '');
       ctx.fillText(shortUrl.length > 38 ? shortUrl.slice(0, 38) + '…' : shortUrl, 80, 1012);
 
-      // Draw QR code on right side of invite card
       try {
         const qr = encodeQR(inviteUrl, { border: 2, ecc: 'M' });
         const qrSize = 116;

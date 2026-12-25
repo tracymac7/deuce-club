@@ -37,7 +37,7 @@ const rawType = (process.argv[2] || 'pro').toLowerCase();
 const count = Math.max(1, Math.min(50, Number(process.argv[3] || 1)));
 const tier = rawType === 'pack' || rawType === 'p20' ? 'P20' : 'PRO';
 
-console.log(`Generating ${count} ${tier === 'PRO' ? 'CLUB PRO (¥6.90 永久)' : '能量包 +20局 (¥1.90)'} code(s):`);
+console.log(`Generating ${count} ${tier === 'PRO' ? 'CLUB PRO（永久无限畅玩）' : '畅玩能量包（+20 局）'} code(s):`);
 for (let i = 0; i < count; i++) {
   console.log(' ', makeCode(tier));
 }

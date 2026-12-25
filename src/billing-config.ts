@@ -1,22 +1,13 @@
 /**
- * Operator configuration for Deuce Club viral sharing & single-tier ¥1.90 OPCPay (Alipay) checkout.
+ * Configuration for Deuce Club viral sharing & redemption-code unlocks.
  *
- * Payment architecture mirrors RallyLens (`tennispro`):
- *   - Single SKU: CNY 1.90 (190 fen, QUANTITY / COUNT / 1) -> permanent CLUB PRO unlock.
- *   - Backend: Cloudflare Worker (`worker/index.js`) + D1 (`DB`) + `opcpay` 0.3.5.
- *   - Same-origin HttpOnly session cookie (`__Host-dc-guest`), QR code + Alipay link,
- *     idempotent `session` -> `prepare` -> `start` -> `check` -> `unlock` server verification.
+ * Works 100% statically on GitHub Pages with zero backend required:
+ *   1. Daily free quota + viral referral links (?ref=...) + QR shareable match posters.
+ *   2. Offline FNV-1a signed redemption codes generated via `npm run gen-code`:
+ *        - `npm run gen-code pro`      -> DC-PRO-XXXX-XXXX (permanent CLUB PRO unlimited)
+ *        - `npm run gen-code pack 5`   -> DC-P20-XXXX-XXXX (+20 non-expiring matches + all rackets)
+ *        - Built-in promo codes: `XMAS2026` / `DEUCE2026` (+10 matches + all rackets)
  */
-
-export interface ProductSku {
-  id: 'club_pro';
-  name: string;
-  badge: string;
-  priceCny: string;
-  priceFen: number;
-  grantsPro: true;
-  perks: string[];
-}
 
 export const BILLING_CONFIG = {
   /** Free solo matches granted every calendar day */
@@ -30,26 +21,11 @@ export const BILLING_CONFIG = {
   /** Bonus matches granted when completing a real Friend Duel connection */
   duelMatchBonus: 2,
 
-  /**
-   * Optional canonical Cloudflare Worker HTTPS origin (e.g. 'https://deuce.mistankite.com').
-   * When deployed on Cloudflare Workers directly, leave empty to use same-origin `/api/pay/*`.
-   * If a user visits a static mirror (like GitHub Pages), setting this lets checkout redirect cleanly.
-   */
-  canonicalPayOrigin: '',
+  proPerks: [
+    '永久无限单机局数（告别每日次数限制）',
+    '永久解锁「重炮」「旋风」全部高阶球拍',
+    '球场记分牌与战绩海报专属 CLUB PRO 金标',
+  ],
 
-  supportHint: '免登录购买，由一人付和支付宝处理支付。若已付款未到账，请保留订单编号勿重复支付。',
-
-  proSku: {
-    id: 'club_pro',
-    name: '俱乐部永久 Pro',
-    badge: '一次买断 · 永久生效',
-    priceCny: '¥1.90',
-    priceFen: 190,
-    grantsPro: true,
-    perks: [
-      '永久无限单机局数（告别每日次数限制）',
-      '永久解锁「重炮」「旋风」全部高阶球拍',
-      '球场记分牌与战绩海报专属 CLUB PRO 金标',
-    ],
-  } as ProductSku,
+  redeemHint: '支持 Pro 永久码（DC-PRO-...）、20 局能量码（DC-P20-...）及活动福利码',
 };

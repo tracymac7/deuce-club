@@ -7,19 +7,15 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:worker": "npm run build && node scripts/build-worker.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "pay:check": "node scripts/opcpay-check.mjs",
     "gen-code": "node scripts/gen-code.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   },
   "dependencies": {
-    "opcpay": "^0.3.5",
     "uqr": "^0.1.2"
   }
 }

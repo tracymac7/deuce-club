@@ -1,7 +1,5 @@
 node_modules/
 dist/
-dist-worker/
-.wrangler/
 .DS_Store
 *.local
 .vscode/

@@ -16,8 +16,7 @@ export type PanelId =
   | 'pause'
   | 'pk'
   | 'pass'
-  | 'poster'
-  | 'checkout';
+  | 'poster';
 
 export interface PlayerProfile {
   id: number;
