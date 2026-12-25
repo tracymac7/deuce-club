@@ -1,25 +1,21 @@
 /**
- * Operator configuration for Deuce Club viral sharing & lightweight payments.
+ * Operator configuration for Deuce Club viral sharing & single-tier ¥1.90 OPCPay (Alipay) checkout.
  *
- * Works out-of-the-box on static hosting (GitHub Pages) via:
- *   1. Daily free quota + viral referral links (?ref=...) + shareable match posters.
- *   2. External checkout links (e.g. Afdian / Breadfast / Alipay) + offline signed redemption codes.
- *
- * To upgrade to direct server-verified Alipay checkout (e.g. opcpay + Cloudflare Worker),
- * simply set `apiBase` to your Worker URL (implementing POST /api/pay/checkout & GET /api/pay/verify).
+ * Payment architecture mirrors RallyLens (`tennispro`):
+ *   - Single SKU: CNY 1.90 (190 fen, QUANTITY / COUNT / 1) -> permanent CLUB PRO unlock.
+ *   - Backend: Cloudflare Worker (`worker/index.js`) + D1 (`DB`) + `opcpay` 0.3.5.
+ *   - Same-origin HttpOnly session cookie (`__Host-dc-guest`), QR code + Alipay link,
+ *     idempotent `session` -> `prepare` -> `start` -> `check` -> `unlock` server verification.
  */
 
 export interface ProductSku {
-  id: 'pack_20' | 'club_pro';
+  id: 'club_pro';
   name: string;
   badge: string;
   priceCny: string;
   priceFen: number;
-  grantsMatches?: number;
-  grantsPro?: boolean;
+  grantsPro: true;
   perks: string[];
-  /** Optional external checkout URL (Afdian / Mianbaoduo / Alipay payment link) */
-  checkoutUrl: string;
 }
 
 export const BILLING_CONFIG = {
@@ -35,41 +31,25 @@ export const BILLING_CONFIG = {
   duelMatchBonus: 2,
 
   /**
-   * Optional backend API base URL (e.g. 'https://pay.yourdomain.com') for direct
-   * server-verified Alipay / opcpay checkout. Leave empty on static GitHub Pages.
+   * Optional canonical Cloudflare Worker HTTPS origin (e.g. 'https://deuce.mistankite.com').
+   * When deployed on Cloudflare Workers directly, leave empty to use same-origin `/api/pay/*`.
+   * If a user visits a static mirror (like GitHub Pages), setting this lets checkout redirect cleanly.
    */
-  apiBase: '',
+  canonicalPayOrigin: '',
 
-  /** Optional operator contact hint shown in checkout sheet for support / code lookup */
-  supportHint: '完成支付后将自动发放解锁码，或联系俱乐部运营者获取兑换码',
+  supportHint: '免登录购买，由一人付和支付宝处理支付。若已付款未到账，请保留订单编号勿重复支付。',
 
-  products: [
-    {
-      id: 'club_pro',
-      name: '俱乐部永久 Pro',
-      badge: '最超值 · 一次买断',
-      priceCny: '¥6.90',
-      priceFen: 690,
-      grantsPro: true,
-      perks: [
-        '永久无限单机局数（告别每日次数限制）',
-        '永久解锁「重炮」「旋风」全部高阶球拍',
-        '球场记分牌与战绩海报专属 CLUB PRO 金标',
-      ],
-      checkoutUrl: '',
-    },
-    {
-      id: 'pack_20',
-      name: '畅玩能量包（+20 局）',
-      badge: '轻尝鲜 · 永不过期',
-      priceCny: '¥1.90',
-      priceFen: 190,
-      grantsMatches: 20,
-      perks: [
-        '立即增加 20 局单机比赛额度（跨天累计不清零）',
-        '同步永久解锁「重炮」「旋风」全套高阶球拍',
-      ],
-      checkoutUrl: '',
-    },
-  ] as ProductSku[],
+  proSku: {
+    id: 'club_pro',
+    name: '俱乐部永久 Pro',
+    badge: '一次买断 · 永久生效',
+    priceCny: '¥1.90',
+    priceFen: 190,
+    grantsPro: true,
+    perks: [
+      '永久无限单机局数（告别每日次数限制）',
+      '永久解锁「重炮」「旋风」全部高阶球拍',
+      '球场记分牌与战绩海报专属 CLUB PRO 金标',
+    ],
+  } as ProductSku,
 };

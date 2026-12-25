@@ -1,30 +1,27 @@
-import { BILLING_CONFIG, type ProductSku } from '../billing-config';
+import { encode as encodeQR } from 'uqr';
+import { BILLING_CONFIG } from '../billing-config';
 import { PLAYERS, SURFACES } from '../data';
 import type { CareerStats, MatchState } from '../types';
 
 const WALLET_KEY = 'deuce-club.wallet.v1';
 
 export interface WalletState {
-  /** Local calendar date YYYY-MM-DD for daily quota reset */
   dayKey: string;
-  /** Daily free matches left today */
   dailyLeft: number;
-  /** Persistent bonus matches (never expire across days: from referrals, shares, or energy packs) */
   bonusMatches: number;
-  /** Whether permanent CLUB PRO is unlocked */
   isPro: boolean;
-  /** Whether high-tier rackets (Power / Spin) are unlocked via share, referral, or Pro */
   racketsUnlocked: boolean;
-  /** Number of instant share bonuses claimed today */
   sharesToday: number;
-  /** Unique local invite code for this browser */
   myRefCode: string;
-  /** Referral code this user arrived from (prevents claiming welcome bonus twice) */
   claimedRefFrom: string;
-  /** Redeemed activation codes (prevents reusing the same code) */
   redeemedCodes: string[];
-  /** Total friend duel bonus claims today */
   duelBonusesToday: number;
+  /** Server-verified OPCPay reference once unlocked */
+  proOrderRef: string;
+  /** Current in-flight 32-hex order ID preserved across Alipay app redirect/return */
+  pendingOrderId: string;
+  /** Provider reference returned by Worker for pending order */
+  pendingReference: string;
 }
 
 export interface RedeemResult {
@@ -32,6 +29,13 @@ export interface RedeemResult {
   message: string;
   unlockedPro?: boolean;
   addedMatches?: number;
+}
+
+export interface RenderedPoster {
+  dataUrl: string;
+  blob: Blob | null;
+  filename: string;
+  inviteUrl: string;
 }
 
 function getTodayKey(): string {
@@ -51,13 +55,17 @@ function makeRefCode(): string {
   return `DC${out}`;
 }
 
-/**
- * Deterministic lightweight FNV-1a checksum used to verify offline redemption codes:
- *   Format:
- *     - Pro lifetime pass:  DC-PRO-XXXX-CCCC
- *     - +20 matches pack:   DC-P20-XXXX-CCCC
- *   (Plus built-in demo trial code `DEUCE2026` for instant testing / early-bird fans!)
- */
+function makeOrderHex32(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replaceAll('-', '').toLowerCase();
+  }
+  let hex = '';
+  for (let i = 0; i < 32; i++) {
+    hex += Math.floor(Math.random() * 16).toString(16);
+  }
+  return hex;
+}
+
 const CODE_SALT = 'DEUCE_CLUB_PAY_V1_2026';
 
 export function computeCodeChecksum(tier: 'PRO' | 'P20', nonce: string): string {
@@ -106,6 +114,9 @@ export class MonetizationManager {
       claimedRefFrom: '',
       redeemedCodes: [],
       duelBonusesToday: 0,
+      proOrderRef: '',
+      pendingOrderId: '',
+      pendingReference: '',
     };
     try {
       const raw = localStorage.getItem(WALLET_KEY);
@@ -150,7 +161,6 @@ export class MonetizationManager {
     return this.wallet.isPro || this.getTotalMatchesLeft() > 0;
   }
 
-  /** Consume 1 match quota when starting a solo match (returns false if empty) */
   public consumeSoloMatch(): boolean {
     this.rolloverDayIfNeeded();
     if (this.wallet.isPro) return true;
@@ -168,7 +178,7 @@ export class MonetizationManager {
   }
 
   public isRacketUnlocked(racketId: number): boolean {
-    if (racketId === 0) return true; // Balanced racket is always free
+    if (racketId === 0) return true;
     return this.wallet.isPro || this.wallet.racketsUnlocked;
   }
 
@@ -180,23 +190,42 @@ export class MonetizationManager {
   public getInviteUrl(): string {
     const url = new URL(window.location.href);
     url.search = '';
+    url.hash = '';
     url.searchParams.set('ref', this.wallet.myRefCode);
     return url.toString();
   }
 
   public buildInviteCopyText(stats: CareerStats): string {
     const url = this.getInviteUrl();
-    const speedLine = stats.topSpeed > 0 ? `我刚刚打出了 ${stats.topSpeed} km/h 制胜球！` : '超上头的 3D 决胜两分网球！';
+    const speedLine =
+      stats.topSpeed > 0 ? `我刚刚打出了 ${stats.topSpeed} km/h 制胜球！` : '超上头的 3D 决胜两分网球！';
     return `🎾 ${speedLine}点链接进入 DEUCE CLUB 领 +${BILLING_CONFIG.referralWelcomeBonus} 局好友福利，还能和我在线开房对打：${url}`;
   }
 
-  /** Claim instant share reward (up to 2x per day) + permanently unlock pro rackets */
+  public canNativeShareLink(): boolean {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
+    const ua = navigator.userAgent || '';
+    if (/MicroMessenger/i.test(ua) && !/wxwork/i.test(ua)) return false;
+    return true;
+  }
+
+  public canNativeShareFile(blob: Blob | null, filename: string): boolean {
+    if (!blob || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
+    try {
+      const file = new File([blob], filename, { type: 'image/png' });
+      return typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Claim instant share reward (up to 2x per day) + permanently unlock high-tier rackets */
   public claimShareReward(): { grantedMatches: number; unlockedRackets: boolean; message: string } {
     this.rolloverDayIfNeeded();
     const unlockedNow = !this.wallet.racketsUnlocked;
     this.wallet.racketsUnlocked = true;
 
-    if (this.wallet.sharesToday < BILLING_CONFIG.maxDailyShareBonuses) {
+    if (!this.wallet.isPro && this.wallet.sharesToday < BILLING_CONFIG.maxDailyShareBonuses) {
       this.wallet.sharesToday++;
       const bonus = BILLING_CONFIG.shareBonusMatches;
       this.wallet.bonusMatches += bonus;
@@ -205,8 +234,8 @@ export class MonetizationManager {
         grantedMatches: bonus,
         unlockedRackets: unlockedNow,
         message: unlockedNow
-          ? `邀请文案已复制！获赠 +${bonus} 局能量并解锁全部高阶球拍`
-          : `邀请文案已复制！获赠 +${bonus} 局畅玩能量`,
+          ? `福利已到账！获赠 +${bonus} 局能量，并已永久解锁「重炮」「旋风」高阶球拍`
+          : `福利已到账！获赠 +${bonus} 局畅玩能量`,
       };
     }
 
@@ -215,8 +244,10 @@ export class MonetizationManager {
       grantedMatches: 0,
       unlockedRackets: unlockedNow,
       message: unlockedNow
-        ? '邀请文案已复制！已为你解锁全部高阶球拍（今日分享能量已达上限）'
-        : '邀请文案已复制！今日分享奖励已领完，明日 0 点自动刷新',
+        ? '已为你永久解锁「重炮」「旋风」高阶球拍！'
+        : this.wallet.isPro
+          ? '专属邀请链接已就绪，好友通过链接进场立领 +3 局！'
+          : '专属邀请链接已就绪（今日免费分享局数已领完，明日 0 点刷新）',
     };
   }
 
@@ -225,8 +256,8 @@ export class MonetizationManager {
     if (!refCode) return null;
     const clean = refCode.trim().toUpperCase();
     if (!/^DC[A-Z0-9]{4}$/.test(clean)) return null;
-    if (clean === this.wallet.myRefCode) return null; // self-click
-    if (this.wallet.claimedRefFrom) return null; // already claimed welcome gift
+    if (clean === this.wallet.myRefCode) return null;
+    if (this.wallet.claimedRefFrom) return null;
 
     this.wallet.claimedRefFrom = clean;
     this.wallet.bonusMatches += BILLING_CONFIG.referralWelcomeBonus;
@@ -245,6 +276,42 @@ export class MonetizationManager {
     return BILLING_CONFIG.duelMatchBonus;
   }
 
+  /** Get or generate a persistent 32-hex order ID so returning from Alipay checks the exact same order */
+  public getOrCreatePendingOrderId(overrideOrderId?: string | null): string {
+    if (overrideOrderId && /^[0-9a-f]{32}$/.test(overrideOrderId)) {
+      if (this.wallet.pendingOrderId !== overrideOrderId) {
+        this.wallet.pendingOrderId = overrideOrderId;
+        this.save();
+      }
+      return overrideOrderId;
+    }
+    if (/^[0-9a-f]{32}$/.test(this.wallet.pendingOrderId)) {
+      return this.wallet.pendingOrderId;
+    }
+    const created = makeOrderHex32();
+    this.wallet.pendingOrderId = created;
+    this.wallet.pendingReference = '';
+    this.save();
+    return created;
+  }
+
+  public setPendingReference(reference: string): void {
+    if (reference && this.wallet.pendingReference !== reference) {
+      this.wallet.pendingReference = reference;
+      this.save();
+    }
+  }
+
+  /** Apply a server-verified OPCPay Pro unlock grant */
+  public applyServerProGrant(reference: string): void {
+    this.wallet.isPro = true;
+    this.wallet.racketsUnlocked = true;
+    if (reference) this.wallet.proOrderRef = reference;
+    this.wallet.pendingOrderId = '';
+    this.wallet.pendingReference = '';
+    this.save();
+  }
+
   /** Redeem an offline signed activation code or promotional code */
   public redeemActivationCode(rawCode: string): RedeemResult {
     const code = rawCode.trim().toUpperCase();
@@ -255,7 +322,6 @@ export class MonetizationManager {
       return { ok: false, message: '该兑换码已经在本机使用过啦' };
     }
 
-    // Built-in early-bird fan gift code for demo / community testing
     if (code === 'DEUCE2026' || code === 'XMAS2026') {
       this.wallet.redeemedCodes.push(code);
       this.wallet.bonusMatches += 10;
@@ -268,7 +334,6 @@ export class MonetizationManager {
       };
     }
 
-    // Signed format: DC-PRO-XXXX-CCCC or DC-P20-XXXX-CCCC
     const match = /^DC-(PRO|P20)-([A-Z0-9]{4})-([A-Z0-9]{4})$/.exec(code);
     if (!match) {
       return { ok: false, message: '兑换码格式不正确（示例：DC-PRO-XXXX-XXXX）' };
@@ -300,78 +365,11 @@ export class MonetizationManager {
   }
 
   /**
-   * Launch checkout for a product SKU:
-   * - If `BILLING_CONFIG.apiBase` is configured, requests a real server-created Alipay / opcpay checkout URL.
-   * - Else if `sku.checkoutUrl` is set, opens the external checkout page (Afdian / Breadfast / Alipay).
-   * - Else returns `{ mode: 'manual' }` so UI guides the user cleanly to activation code / operator setup.
+   * Render a crisp 720×1080 editorial share poster WITH a real scannable QR code
+   * pointing to the player's referral link, and return both dataUrl & Blob for reliable
+   * inline preview, mobile long-press save, desktop download, and Web Share!
    */
-  public async startCheckout(
-    sku: ProductSku
-  ): Promise<{ mode: 'redirect' | 'manual' | 'error'; url?: string; message?: string }> {
-    if (BILLING_CONFIG.apiBase) {
-      try {
-        const returnUrl = new URL(window.location.href);
-        returnUrl.search = '';
-        returnUrl.searchParams.set('pay', 'return');
-        returnUrl.searchParams.set('sku', sku.id);
-        const res = await fetch(`${BILLING_CONFIG.apiBase.replace(/\/$/, '')}/api/pay/checkout`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ skuId: sku.id, returnUrl: returnUrl.toString() }),
-        });
-        const data = (await res.json()) as { checkoutUrl?: string; error?: string };
-        if (res.ok && data.checkoutUrl) {
-          return { mode: 'redirect', url: data.checkoutUrl };
-        }
-        return { mode: 'error', message: data.error || '创建支付单失败，请稍后重试' };
-      } catch {
-        return { mode: 'error', message: '支付服务暂不可用，请稍后重试或使用兑换码解锁' };
-      }
-    }
-
-    if (sku.checkoutUrl) {
-      return { mode: 'redirect', url: sku.checkoutUrl };
-    }
-
-    return {
-      mode: 'manual',
-      message: '当前为静态演示版：可在下方输入兑换码（体验码 XMAS2026 可领 +10 局），或在 billing-config.ts 填入你的收款链接 / 一人付后端地址立即启用实付',
-    };
-  }
-
-  /** Verify server payment return (`?pay=return&order=...`) when `apiBase` is configured */
-  public async verifyPaymentReturn(orderId: string | null, skuId: string | null): Promise<string | null> {
-    if (!BILLING_CONFIG.apiBase || !orderId) return null;
-    try {
-      const res = await fetch(
-        `${BILLING_CONFIG.apiBase.replace(/\/$/, '')}/api/pay/verify?order=${encodeURIComponent(orderId)}`,
-        { credentials: 'include' }
-      );
-      const data = (await res.json()) as { paid?: boolean; skuId?: string };
-      if (!res.ok || !data.paid) return null;
-
-      const resolvedSku = data.skuId || skuId;
-      if (resolvedSku === 'club_pro') {
-        this.wallet.isPro = true;
-        this.wallet.racketsUnlocked = true;
-        this.save();
-        return '支付宝支付已确认！已为你永久解锁 DEUCE CLUB Pro';
-      }
-      this.wallet.bonusMatches += 20;
-      this.wallet.racketsUnlocked = true;
-      this.save();
-      return '支付宝支付已确认！+20 局畅玩能量已到账';
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Render a crisp 720×1080 editorial sports share poster directly on Canvas 2D
-   * and trigger download (for sharing in WeChat / Moments to drive viral referrals!).
-   */
-  public async downloadSharePoster(state: MatchState, stats: CareerStats): Promise<boolean> {
+  public async renderSharePoster(state: MatchState, stats: CareerStats): Promise<RenderedPoster | null> {
     try {
       const W = 720;
       const H = 1080;
@@ -379,6 +377,7 @@ export class MonetizationManager {
       c.width = W;
       c.height = H;
       const ctx = c.getContext('2d')!;
+      const inviteUrl = this.getInviteUrl();
 
       // Background dark pine gradient
       const bg = ctx.createLinearGradient(0, 0, W, H);
@@ -388,10 +387,9 @@ export class MonetizationManager {
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Load cover photo softly into upper half
+      // Load cover photo softly into upper half (same-origin relative path, never taints canvas)
       await new Promise<void>((resolve) => {
         const img = new Image();
-        img.crossOrigin = 'anonymous';
         img.onload = () => {
           ctx.save();
           ctx.globalAlpha = 0.42;
@@ -428,6 +426,7 @@ export class MonetizationManager {
       ctx.arc(84, 68, 16, Math.PI - 0.78, Math.PI + 0.78);
       ctx.stroke();
       ctx.restore();
+
       ctx.font = '800 18px system-ui, -apple-system, sans-serif';
       ctx.fillStyle = 'rgba(244,248,247,0.82)';
       ctx.fillText('DEUCE TENNIS CLUB', 100, 74);
@@ -452,15 +451,15 @@ export class MonetizationManager {
       const surface = SURFACES[state.surfaceId] ?? SURFACES[3];
       ctx.fillStyle = '#c8ff2e';
       ctx.font = '800 22px system-ui, sans-serif';
-      ctx.fillText(state.holiday ? '❄ 圣诞雪夜限定赛 · 决胜两分' : '/// 决胜两分网球战报', 54, 418);
+      ctx.fillText(state.holiday ? '❄ 圣诞雪夜限定赛 · 决胜两分' : '/// 决胜两分网球战报', 54, 412);
 
       ctx.fillStyle = '#ffffff';
       ctx.font = '900 italic 82px system-ui, sans-serif';
-      ctx.fillText('DEUCE', 50, 502);
+      ctx.fillText('DEUCE', 50, 496);
 
       ctx.fillStyle = 'rgba(235, 245, 243, 0.78)';
       ctx.font = '600 22px system-ui, sans-serif';
-      ctx.fillText(`球员 ${hero.name} · ${surface.venueName}${state.holiday ? '（雪夜）' : ''}`, 54, 548);
+      ctx.fillText(`球员 ${hero.name} · ${surface.venueName}${state.holiday ? '（雪夜）' : ''}`, 54, 540);
 
       // 4 Stat Cards
       const topSpeed = Math.max(state.topSpeed, stats.topSpeed);
@@ -476,45 +475,83 @@ export class MonetizationManager {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const cx = 54 + col * 314;
-        const cy = 592 + row * 144;
+        const cy = 578 + row * 140;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.roundRect(cx, cy, 298, 124, 22);
+        ctx.roundRect(cx, cy, 298, 120, 22);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = '#c8ff2e';
-        ctx.font = '900 40px system-ui, sans-serif';
-        ctx.fillText(val, cx + 24, cy + 62);
+        ctx.font = '900 38px system-ui, sans-serif';
+        ctx.fillText(val, cx + 24, cy + 58);
         ctx.fillStyle = 'rgba(226, 238, 236, 0.72)';
         ctx.font = '600 18px system-ui, sans-serif';
-        ctx.fillText(lbl, cx + 24, cy + 98);
+        ctx.fillText(lbl, cx + 24, cy + 94);
       });
 
-      // Bottom Invite Footer
+      // Bottom Invite Footer with REAL scannable QR code
       ctx.fillStyle = 'rgba(200, 255, 46, 0.12)';
       ctx.strokeStyle = 'rgba(200, 255, 46, 0.45)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.roundRect(54, 902, W - 108, 126, 22);
+      ctx.roundRect(54, 882, W - 108, 152, 22);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
       ctx.font = '800 24px system-ui, sans-serif';
-      ctx.fillText(`邀请码 ${this.wallet.myRefCode} · 进场领 +3 局免费福利`, 82, 954);
+      ctx.fillText(`微信扫码进场 · 领 +${BILLING_CONFIG.referralWelcomeBonus} 局福利`, 80, 938);
+      ctx.fillStyle = 'rgba(235, 245, 243, 0.78)';
+      ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillText(`邀请码 ${this.wallet.myRefCode} · 同步解锁全部高阶球拍`, 80, 976);
       ctx.fillStyle = '#c8ff2e';
-      ctx.font = '600 17px system-ui, sans-serif';
-      ctx.fillText(this.getInviteUrl().replace(/^https?:\/\//, ''), 82, 994);
+      ctx.font = '600 15px system-ui, sans-serif';
+      const shortUrl = inviteUrl.replace(/^https?:\/\//, '');
+      ctx.fillText(shortUrl.length > 38 ? shortUrl.slice(0, 38) + '…' : shortUrl, 80, 1012);
 
-      const link = document.createElement('a');
-      link.download = `deuce-club-${this.wallet.myRefCode}.png`;
-      link.href = c.toDataURL('image/png');
-      link.click();
-      return true;
+      // Draw QR code on right side of invite card
+      try {
+        const qr = encodeQR(inviteUrl, { border: 2, ecc: 'M' });
+        const qrSize = 116;
+        const qrX = W - 54 - qrSize - 18;
+        const qrY = 900;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.roundRect(qrX, qrY, qrSize, qrSize, 12);
+        ctx.fill();
+        const mod = (qrSize - 12) / qr.data.length;
+        ctx.fillStyle = '#071f1c';
+        qr.data.forEach((row, ry) => {
+          row.forEach((dark, rx) => {
+            if (dark) {
+              ctx.fillRect(qrX + 6 + rx * mod, qrY + 6 + ry * mod, Math.ceil(mod), Math.ceil(mod));
+            }
+          });
+        });
+      } catch {
+        // text invite link still visible
+      }
+
+      const dataUrl = c.toDataURL('image/png');
+      const blob = await new Promise<Blob | null>((resolve) => {
+        try {
+          c.toBlob((b) => resolve(b), 'image/png');
+        } catch {
+          resolve(null);
+        }
+      });
+
+      return {
+        dataUrl,
+        blob,
+        filename: `deuce-club-${this.wallet.myRefCode}.png`,
+        inviteUrl,
+      };
     } catch {
-      return false;
+      return null;
     }
   }
 }

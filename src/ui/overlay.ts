@@ -2,6 +2,14 @@ import { BILLING_CONFIG } from '../billing-config';
 import { PLAYERS, RACKETS, SURFACES, isWinterEventWindow } from '../data';
 import { generateRoomCode } from '../engine/multiplayer';
 import type { MatchEngine } from '../engine/match';
+import type { RenderedPoster } from '../engine/monetization';
+import {
+  PAY_MESSAGES,
+  PayClient,
+  formatPayPrice,
+  formatPayQuota,
+  isTemporaryPayError,
+} from '../engine/pay-client';
 import type { PanelId } from '../types';
 
 const TENNIS_BALL_SVG = `<svg class="brand-ball" viewBox="0 0 64 64" fill="none">
@@ -15,18 +23,84 @@ const RACKET_ICON_SVG = (color: string) => `<svg width="34" height="34" viewBox=
   <line x1="15" y1="25" x2="7" y2="35" stroke="#e4eef2" stroke-width="3.4" stroke-linecap="round"/>
 </svg>`;
 
+interface ShareFeedbackState {
+  grantedMatches: number;
+  unlockedRackets: boolean;
+  message: string;
+  inviteUrl: string;
+  copyText: string;
+  copiedOk: boolean;
+}
+
+interface PosterModalState {
+  poster: RenderedPoster;
+  objectUrl: string | null;
+  rewardText: string;
+  returnToPanel: PanelId;
+}
+
+interface CheckoutUiState {
+  epoch: number;
+  orderId: string;
+  reference: string;
+  busy: boolean;
+  phase:
+    | 'loading'
+    | 'insufficient'
+    | 'waiting'
+    | 'ready'
+    | 'pending'
+    | 'unlocked'
+    | 'error'
+    | 'static'
+    | 'redirect';
+  statusText: string;
+  statusTone: 'normal' | 'ok' | 'warn';
+  payUrl: string;
+  expires: number | null;
+  priceFen: number;
+  unit: 'COUNT' | 'POINT';
+  units: number;
+  retryOp: 'prepare' | 'start' | 'check' | 'unlock' | null;
+  showCheckBtn: boolean;
+  canonicalUrl: string;
+  pollRounds: number;
+}
+
 export class UIOverlay {
   private root: HTMLElement;
   private toastEl: HTMLElement;
   private toastTimer: number | null = null;
   private engine: MatchEngine;
+  public readonly payClient: PayClient;
   public activePanel: PanelId = '';
   private joinDigits = '';
+  private shareFeedback: ShareFeedbackState | null = null;
+  private posterState: PosterModalState | null = null;
+  private checkoutState: CheckoutUiState | null = null;
+  private payPollTimer: number | null = null;
+  private payExpiryTimer: number | null = null;
 
-  constructor(root: HTMLElement, toastEl: HTMLElement, engine: MatchEngine) {
+  constructor(root: HTMLElement, toastEl: HTMLElement, engine: MatchEngine, payClient: PayClient) {
     this.root = root;
     this.toastEl = toastEl;
     this.engine = engine;
+    this.payClient = payClient;
+
+    // Auto-recheck payment status when returning from Alipay app / tab
+    const onReturnFocus = () => {
+      if (
+        !document.hidden &&
+        this.activePanel === 'checkout' &&
+        this.checkoutState &&
+        !this.checkoutState.busy &&
+        this.checkoutState.showCheckBtn
+      ) {
+        this.submitCheckout('check');
+      }
+    };
+    window.addEventListener('pageshow', onReturnFocus);
+    document.addEventListener('visibilitychange', onReturnFocus);
   }
 
   public showToast(msg: string): void {
@@ -35,12 +109,19 @@ export class UIOverlay {
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.classList.remove('visible');
-    }, 2400);
+    }, 3600);
   }
 
   public openPanel(panel: PanelId): void {
+    if (this.activePanel === 'checkout' && panel !== 'checkout') {
+      this.stopCheckoutTimers();
+    }
+    if (this.activePanel === 'poster' && panel !== 'poster') {
+      this.revokePosterObjectUrl();
+    }
     this.activePanel = panel;
     if (panel === 'join') this.joinDigits = '';
+    if (panel === 'pass') this.shareFeedback = null;
     this.render();
   }
 
@@ -51,8 +132,282 @@ export class UIOverlay {
     if (this.activePanel === 'wait') {
       this.engine.closeDuel();
     }
+    if (this.activePanel === 'checkout') {
+      this.stopCheckoutTimers();
+      if (this.checkoutState) this.checkoutState.epoch++;
+    }
+    if (this.activePanel === 'poster') {
+      const back = this.posterState?.returnToPanel || '';
+      this.revokePosterObjectUrl();
+      this.posterState = null;
+      this.activePanel = back;
+      this.render();
+      return;
+    }
     this.activePanel = '';
     this.render();
+  }
+
+  /** Open the single-tier ¥1.90 Alipay / OPCPay checkout modal and start server verification */
+  public openCheckout(overrideOrderId?: string | null, forceCheck = false): void {
+    const m = this.engine.monetization;
+    if (m.wallet.isPro) {
+      this.showToast('你已是 DEUCE CLUB 永久 Pro 会员，无需重复购买！');
+      this.openPanel('pass');
+      return;
+    }
+
+    this.stopCheckoutTimers();
+    const orderId = m.getOrCreatePendingOrderId(overrideOrderId);
+    const prevEpoch = this.checkoutState?.epoch ?? 0;
+    const policy = this.payClient.policy;
+
+    this.checkoutState = {
+      epoch: prevEpoch + 1,
+      orderId,
+      reference: m.wallet.pendingReference || '',
+      busy: false,
+      phase: 'loading',
+      statusText: '正在连接一人付核对 ¥1.90 套餐与可用额度…',
+      statusTone: 'normal',
+      payUrl: '',
+      expires: null,
+      priceFen: policy.priceFen || 190,
+      unit: policy.unit || 'COUNT',
+      units: policy.units || 1,
+      retryOp: null,
+      showCheckBtn: false,
+      canonicalUrl: policy.canonical || '',
+      pollRounds: 0,
+    };
+
+    this.activePanel = 'checkout';
+    this.render();
+    this.bootCheckout(forceCheck);
+  }
+
+  private async bootCheckout(forceCheck: boolean): Promise<void> {
+    const st = this.checkoutState;
+    if (!st) return;
+    const tag = st.epoch;
+
+    const policy = await this.payClient.fetchConfig();
+    if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+
+    this.checkoutState.priceFen = policy.priceFen;
+    this.checkoutState.unit = policy.unit;
+    this.checkoutState.units = policy.units;
+
+    if (policy.mode === 'redirect' && policy.canonical) {
+      this.checkoutState.phase = 'redirect';
+      this.checkoutState.canonicalUrl = policy.canonical;
+      this.checkoutState.statusTone = 'normal';
+      this.checkoutState.statusText = '支付宝收款仅在正式 HTTPS 主站开启，点击下方前往主站完成 ¥1.90 购买与自动解锁。';
+      this.render();
+      return;
+    }
+
+    if (policy.mode === 'free') {
+      this.checkoutState.phase = 'static';
+      this.checkoutState.statusTone = 'ok';
+      this.checkoutState.statusText =
+        '当前站点处于免费预览模式（OPCPAY_MODE 未切为 live），无需付费，可直接通过上方分享免费领局数或使用体验码 XMAS2026。';
+      this.render();
+      return;
+    }
+
+    if (policy.mode === 'static') {
+      this.checkoutState.phase = 'static';
+      this.checkoutState.statusTone = 'warn';
+      this.checkoutState.statusText =
+        '当前页面托管在纯静态站点，尚未连接到 Cloudflare Worker 支付后端。部署 Worker 并配置 opcpay_api_key + OPCPAY_MODE=live 后即可在此弹窗直接拉起 ¥1.90 支付宝扫码与自动解锁。';
+      this.render();
+      return;
+    }
+
+    const op = forceCheck || this.checkoutState.reference ? 'check' : 'prepare';
+    await this.submitCheckout(op);
+  }
+
+  private async submitCheckout(op: 'prepare' | 'start' | 'check' | 'unlock'): Promise<void> {
+    const st = this.checkoutState;
+    if (!st || st.busy || this.activePanel !== 'checkout') return;
+    const tag = st.epoch;
+    st.busy = true;
+    this.stopCheckoutTimers();
+    st.statusTone = 'normal';
+    st.statusText =
+      op === 'prepare'
+        ? '正在查询本机可用额度…'
+        : op === 'start'
+          ? '正在向支付宝生成 ¥1.90 付款入口…'
+          : op === 'unlock'
+            ? '正在确认核销并永久解锁 Pro…'
+            : '正在核对支付宝付款与解锁状态…';
+    this.render();
+
+    try {
+      if (op === 'prepare' || op === 'check') {
+        const sess = await this.payClient.ensureGuestSession();
+        if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+        if (sess.isPro) {
+          this.finishServerUnlock(sess.reference || st.reference);
+          return;
+        }
+      }
+
+      let result;
+      try {
+        result = await this.payClient.request(op, st.orderId);
+      } catch (err) {
+        if (op !== 'prepare' || !isTemporaryPayError(err)) throw err;
+        if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+        st.statusText = '查询可用额度时连接中断，正在自动重试…';
+        this.render();
+        await new Promise((r) => setTimeout(r, 650));
+        if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+        result = await this.payClient.request('prepare', st.orderId);
+      }
+
+      if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+
+      if (result.reference) {
+        st.reference = result.reference;
+        this.engine.monetization.setPendingReference(result.reference);
+      }
+
+      if (result.state === 'unlocked') {
+        this.finishServerUnlock(result.reference || st.reference);
+        return;
+      }
+
+      if (result.state === 'ready') {
+        st.payUrl = '';
+        st.expires = null;
+        st.phase = 'ready';
+        st.showCheckBtn = false;
+        st.retryOp = null;
+        if (result.priceFen) st.priceFen = result.priceFen;
+        if (result.unit) st.unit = result.unit;
+        if (result.units) st.units = result.units;
+        st.statusTone = 'ok';
+        st.statusText = `付款已到账！点击下方按钮确认扣除 ${formatPayQuota(st.unit, st.units)}，立即永久解锁 DEUCE CLUB Pro。`;
+      } else if (result.state === 'pending') {
+        st.payUrl = '';
+        st.phase = 'pending';
+        st.showCheckBtn = true;
+        st.retryOp = 'unlock';
+        st.statusTone = 'normal';
+        st.statusText = PAY_MESSAGES.pending;
+      } else if (result.state === 'insufficient') {
+        st.payUrl = '';
+        st.phase = 'insufficient';
+        st.showCheckBtn = false;
+        st.retryOp = null;
+        st.statusTone = 'normal';
+        st.statusText = `使用支付宝购买 ${formatPayQuota(st.unit, st.units)}（${formatPayPrice(st.priceFen)}），付款后回到本浏览器立即永久解锁。`;
+      } else if (result.state === 'waiting') {
+        st.phase = 'waiting';
+        st.showCheckBtn = true;
+        st.retryOp = null;
+        st.statusTone = 'normal';
+        if (result.url) {
+          st.payUrl = result.url;
+          st.expires = result.expires ?? null;
+          if (st.expires) {
+            const leftMs = Math.max(0, Math.min(st.expires - Date.now(), 2147483647));
+            this.payExpiryTimer = window.setTimeout(() => {
+              if (this.checkoutState && this.checkoutState.epoch === tag) {
+                this.checkoutState.payUrl = '';
+                this.checkoutState.statusTone = 'warn';
+                this.checkoutState.statusText = PAY_MESSAGES.expired;
+                this.render();
+              }
+            }, leftMs);
+          }
+        }
+        st.statusText = '请用手机支付宝扫码或点击下方按钮打开支付宝完成付款，付款后本页将自动核验解锁。已付款请勿重复支付。';
+        if (st.pollRounds < 18) {
+          st.pollRounds++;
+          this.payPollTimer = window.setTimeout(() => {
+            if (
+              this.activePanel === 'checkout' &&
+              this.checkoutState?.epoch === tag &&
+              !document.hidden &&
+              !this.checkoutState.busy
+            ) {
+              this.submitCheckout('check');
+            }
+          }, 8000);
+        }
+      } else {
+        throw new Error('pending');
+      }
+    } catch (err) {
+      if (!this.checkoutState || this.checkoutState.epoch !== tag) return;
+      const code = err instanceof Error ? err.message : 'unavailable';
+      st.phase = 'error';
+      st.statusTone = 'warn';
+      if (['plan', 'link', 'expired', 'review', 'owner', 'session', 'access'].includes(code)) {
+        st.payUrl = '';
+      }
+      if (code === 'missing') {
+        st.statusText = '未查到该订单的解锁记录。若已付款请保留下方订单编号，切勿重复购买。';
+        st.retryOp = null;
+        st.showCheckBtn = false;
+      } else if (code === 'session') {
+        st.statusText = PAY_MESSAGES.session;
+        st.retryOp = st.reference ? null : 'prepare';
+        st.showCheckBtn = false;
+      } else {
+        st.statusText =
+          op === 'prepare' && (isTemporaryPayError(err) || !PAY_MESSAGES[code])
+            ? '暂时无法查询可用次数，请稍后重试。'
+            : PAY_MESSAGES[code] || PAY_MESSAGES.unavailable;
+        st.retryOp = ['owner', 'review', 'expired'].includes(code) ? null : op;
+        st.showCheckBtn = Boolean(st.reference) && !['owner', 'review', 'missing', 'session'].includes(code);
+      }
+    } finally {
+      if (this.checkoutState && this.checkoutState.epoch === tag) {
+        this.checkoutState.busy = false;
+        this.render();
+      }
+    }
+  }
+
+  private finishServerUnlock(reference: string): void {
+    this.stopCheckoutTimers();
+    this.engine.monetization.applyServerProGrant(reference);
+    if (this.checkoutState) {
+      this.checkoutState.busy = false;
+      this.checkoutState.payUrl = '';
+      this.checkoutState.phase = 'unlocked';
+      this.checkoutState.reference = reference;
+      this.checkoutState.showCheckBtn = false;
+      this.checkoutState.statusTone = 'ok';
+      this.checkoutState.statusText =
+        '已永久解锁 DEUCE CLUB Pro！无限单机局数、全套高阶球拍及专属金标已立即生效。';
+    }
+    this.showToast('🎉 支付宝付款已确认，DEUCE CLUB 永久 Pro 已解锁！');
+    this.render();
+  }
+
+  private stopCheckoutTimers(): void {
+    if (this.payPollTimer) {
+      clearTimeout(this.payPollTimer);
+      this.payPollTimer = null;
+    }
+    if (this.payExpiryTimer) {
+      clearTimeout(this.payExpiryTimer);
+      this.payExpiryTimer = null;
+    }
+  }
+
+  private revokePosterObjectUrl(): void {
+    if (this.posterState?.objectUrl) {
+      URL.revokeObjectURL(this.posterState.objectUrl);
+      this.posterState.objectUrl = null;
+    }
   }
 
   public render(): void {
@@ -219,6 +574,14 @@ export class UIOverlay {
 
     this.root.innerHTML = html;
     this.bindEvents();
+
+    // Draw live Alipay QR code onto checkout canvas after DOM mounts
+    if (this.activePanel === 'checkout' && this.checkoutState?.payUrl) {
+      const qrCanvas = this.root.querySelector<HTMLCanvasElement>('#pay-qr-canvas');
+      if (qrCanvas) {
+        this.payClient.renderQrToCanvas(qrCanvas, this.checkoutState.payUrl);
+      }
+    }
   }
 
   private renderResultModal(): string {
@@ -274,7 +637,7 @@ export class UIOverlay {
                     ? ''
                     : `（剩 ${this.engine.monetization.getTotalMatchesLeft()} 局）`
                 }</button>
-                 <button class="btn-secondary" data-act="share:poster">保存战绩分享海报${
+                 <button class="btn-secondary" data-act="share:poster">生成战绩分享海报${
                    this.engine.monetization.getShareQuotaLeftToday() > 0 && !this.engine.monetization.wallet.isPro
                      ? '（领 +3 局）'
                      : ''
@@ -337,7 +700,7 @@ export class UIOverlay {
             <div class="option-name">${r.name} <span class="option-pill">${r.tagline}</span>${
               unlocked
                 ? ''
-                : `<span class="option-pill" style="background:rgba(255,215,102,0.18);color:#ffe082;">🔒 分享或 Pro 解锁</span>`
+                : `<span class="option-pill" style="background:rgba(255,215,102,0.18);color:#ffe082;">🔒 分享或 ¥1.90 解锁</span>`
             }</div>
             <div class="option-desc">${r.detail}</div>
           </div>
@@ -533,7 +896,30 @@ export class UIOverlay {
       const m = this.engine.monetization;
       const w = m.wallet;
       const shareLeft = m.getShareQuotaLeftToday();
-      title = w.isPro ? 'DEUCE CLUB PRO' : '获取畅玩局数 & 会员';
+      const sku = BILLING_CONFIG.proSku;
+      const fb = this.shareFeedback;
+      const shareFeedbackHtml = fb
+        ? `<div class="share-success-card">
+            <div class="share-success-title">✓ ${fb.message}</div>
+            <div class="share-link-row">
+              <input id="invite-link-field" class="share-link-input" type="text" readonly value="${fb.inviteUrl}" />
+              <button class="share-mini-btn" data-act="share:recopy">${fb.copiedOk ? '已复制' : '复制文案'}</button>
+            </div>
+            <div class="share-quick-actions">
+              ${
+                m.canNativeShareLink()
+                  ? `<button class="share-mini-btn" data-act="share:native">打开系统分享</button>`
+                  : ''
+              }
+              <button class="share-mini-btn" data-act="open:racket">去选高阶球拍 ›</button>
+            </div>
+            <div style="margin-top:7px;font-size:11.5px;color:var(--text-muted);">
+              把链接粘贴发给微信好友，好友进场可免费领 +${BILLING_CONFIG.referralWelcomeBonus} 局并解锁全套球拍
+            </div>
+          </div>`
+        : '';
+
+      title = w.isPro ? 'DEUCE CLUB PRO' : '获取畅玩局数 & 解锁 Pro';
       body = `
         <div class="wallet-summary">
           <div>
@@ -551,51 +937,147 @@ export class UIOverlay {
           </div>
         </div>
 
-        <div class="pass-section-title">免费裂变福利（零门槛）</div>
+        <div class="pass-section-title">免费分享解锁（立即生效）</div>
         <div class="option-stack">
           <button class="btn-primary" data-act="share:invite">
             ${
               w.isPro
-                ? `复制专属邀请链接（好友进场领 +${BILLING_CONFIG.referralWelcomeBonus} 局）`
-                : `邀请好友领 +${BILLING_CONFIG.shareBonusMatches} 局${
-                    shareLeft > 0 ? `（今日还可领 ${shareLeft} 次）` : '（解锁全套球拍）'
+                ? `获取专属邀请链接（好友进场领 +${BILLING_CONFIG.referralWelcomeBonus} 局）`
+                : `分享邀请领 +${BILLING_CONFIG.shareBonusMatches} 局并解锁球拍${
+                    shareLeft > 0 ? `（今日剩 ${shareLeft} 次）` : ''
                   }`
             }
           </button>
-          <button class="btn-secondary" data-act="share:poster">保存高清战绩分享海报（发朋友圈 / 微信群）</button>
+          <button class="btn-secondary" data-act="share:poster">生成二维码战绩海报（可长按发朋友圈 / 微信群）</button>
         </div>
-        <div class="modal-footnote" style="margin-top:8px;text-align:left;">
-          · 好友通过你的专属链接进来可获赠 +${BILLING_CONFIG.referralWelcomeBonus} 局并解锁全部球拍<br/>
-          · 点击首页「好友对战」拉人建房开打不扣次数，双方再送 +${BILLING_CONFIG.duelMatchBonus} 局
-        </div>
+        ${shareFeedbackHtml}
 
         ${
           w.isPro
             ? ''
-            : `<div class="pass-section-title">轻量付费解锁（无自动续费）</div>
-               ${BILLING_CONFIG.products
-                 .map(
-                   (sku) => `
-                <div class="sku-card ${sku.id === 'club_pro' ? 'featured' : ''}">
-                  <div class="sku-head">
-                    <div class="sku-name">${sku.name} <span class="option-pill">${sku.badge}</span></div>
-                    <div class="sku-price">${sku.priceCny}</div>
-                  </div>
-                  <ul class="sku-perks">${sku.perks.map((p) => `<li>${p}</li>`).join('')}</ul>
-                  <button class="${sku.id === 'club_pro' ? 'btn-primary' : 'btn-secondary'}" style="width:100%;height:44px;font-size:14px;" data-act="buy:${sku.id}">
-                    ${sku.id === 'club_pro' ? `立即解锁永久 Pro（${sku.priceCny}）` : `购买畅玩能量包（${sku.priceCny}）`}
-                  </button>
-                </div>`
-                 )
-                 .join('')}`
+            : `<div class="pass-section-title">支付宝一次买断（仅此一档 · 无自动续费）</div>
+               <div class="sku-card featured">
+                 <div class="sku-head">
+                   <div class="sku-name">${sku.name} <span class="option-pill">${sku.badge}</span></div>
+                   <div class="sku-price">${sku.priceCny}</div>
+                 </div>
+                 <ul class="sku-perks">${sku.perks.map((p) => `<li>${p}</li>`).join('')}</ul>
+                 <button class="btn-primary" style="width:100%;height:46px;font-size:15px;" data-act="pay:open">
+                   支付宝 ${sku.priceCny} 永久解锁 Pro
+                 </button>
+               </div>`
         }
 
-        <div class="pass-section-title">激活码 / 福利码兑换</div>
+        <div class="pass-section-title">兑换码 / 福利码</div>
         <div class="redeem-row">
           <input id="redeem-code-input" class="redeem-input" type="text" placeholder="输入激活码（或体验码 XMAS2026）" autocomplete="off" />
           <button class="redeem-btn" data-act="redeem:submit">兑换</button>
         </div>
         <div class="modal-footnote" style="margin-top:8px;">${BILLING_CONFIG.supportHint}</div>`;
+    } else if (panel === 'poster' && this.posterState) {
+      const ps = this.posterState;
+      const href = ps.objectUrl || ps.poster.dataUrl;
+      const canFileShare = this.engine.monetization.canNativeShareFile(ps.poster.blob, ps.poster.filename);
+      title = '高清战绩分享海报';
+      body = `
+        <div class="poster-reward-banner">✓ ${ps.rewardText}</div>
+        <div class="poster-preview-wrap">
+          <img class="poster-preview-img" src="${href}" alt="DEUCE CLUB 战绩分享海报（含微信邀请二维码）" />
+        </div>
+        <div class="option-stack">
+          <a class="btn-primary" href="${href}" download="${ps.poster.filename}" style="text-decoration:none;">
+            保存高清海报到本地 / 相册
+          </a>
+          ${
+            canFileShare
+              ? `<button class="btn-secondary" data-act="poster:native">打开系统分享图片</button>`
+              : ''
+          }
+          <button class="btn-secondary" data-act="poster:copy">复制附带邀请文案</button>
+        </div>
+        <div class="modal-footnote">手机或微信内可直接长按上方海报保存到相册，好友扫码即领 +${BILLING_CONFIG.referralWelcomeBonus} 局福利</div>`;
+    } else if (panel === 'checkout' && this.checkoutState) {
+      const st = this.checkoutState;
+      const sku = BILLING_CONFIG.proSku;
+      const priceLabel = formatPayPrice(st.priceFen);
+      const toneClass = st.statusTone === 'ok' ? 'ok' : st.statusTone === 'warn' ? 'warn' : '';
+      let actionsHtml = '';
+
+      if (st.phase === 'unlocked') {
+        actionsHtml = `
+          <button class="btn-primary" data-act="close">立即返回畅玩（无限局数）</button>
+          <button class="btn-secondary" data-act="open:racket">去装备「重炮 / 旋风」球拍</button>`;
+      } else if (st.phase === 'redirect' && st.canonicalUrl) {
+        actionsHtml = `
+          <a class="btn-primary" href="${st.canonicalUrl}/" style="text-decoration:none;">前往正式主站完成 ¥1.90 支付宝解锁</a>
+          <button class="btn-secondary" data-act="open:pass">返回免费分享领局数</button>`;
+      } else if (st.phase === 'static') {
+        actionsHtml = `
+          <button class="btn-primary" data-act="open:pass">返回免费分享领 +3 局 / 输入兑换码</button>`;
+      } else if (st.phase === 'insufficient') {
+        actionsHtml = `
+          <button class="btn-primary" ${st.busy ? 'disabled' : ''} data-act="pay:start">
+            支付宝购买 ${priceLabel}
+          </button>`;
+      } else if (st.phase === 'ready') {
+        actionsHtml = `
+          <button class="btn-primary" ${st.busy ? 'disabled' : ''} data-act="pay:unlock">
+            使用 ${formatPayQuota(st.unit, st.units)} 永久解锁 Pro
+          </button>`;
+      } else if (st.phase === 'pending') {
+        actionsHtml = `
+          <button class="btn-primary" ${st.busy ? 'disabled' : ''} data-act="pay:unlock">重新核验这次解锁</button>
+          <button class="btn-secondary" ${st.busy ? 'disabled' : ''} data-act="pay:check">查询订单状态</button>`;
+      } else if (st.phase === 'waiting') {
+        actionsHtml = `
+          ${
+            st.payUrl
+              ? `<a class="btn-primary" href="${st.payUrl}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">打开支付宝付款（${priceLabel}）</a>`
+              : `<button class="btn-primary" ${st.busy ? 'disabled' : ''} data-act="pay:start">查看原支付宝付款入口</button>`
+          }
+          <button class="btn-secondary" ${st.busy ? 'disabled' : ''} data-act="pay:check">我已付款，立即查询解锁</button>`;
+      } else if (st.phase === 'error') {
+        actionsHtml = `
+          ${
+            st.retryOp
+              ? `<button class="btn-primary" ${st.busy ? 'disabled' : ''} data-act="pay:retry">重试</button>`
+              : ''
+          }
+          ${
+            st.showCheckBtn
+              ? `<button class="btn-secondary" ${st.busy ? 'disabled' : ''} data-act="pay:check">我已付款，查询解锁</button>`
+              : ''
+          }
+          <button class="btn-secondary" data-act="open:pass">返回上一页</button>`;
+      }
+
+      title = '支付宝解锁 DEUCE PRO';
+      body = `
+        <div class="pay-price-banner">
+          <div>
+            <div style="font-size:14px;font-weight:800;color:#fff;">${sku.name}</div>
+            <div class="pay-price-sub">无限单机 · 全套球拍 · 金色 PRO 徽章</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="pay-price-val">${priceLabel}</div>
+            <div class="pay-price-sub">一次买断 · 无自动续费</div>
+          </div>
+        </div>
+
+        <div class="pay-status-box ${toneClass}" role="status" aria-live="polite">${st.statusText}</div>
+
+        ${
+          st.payUrl
+            ? `<div class="pay-qr-wrap">
+                <canvas id="pay-qr-canvas" class="pay-qr-canvas" role="img" aria-label="用支付宝扫码付款"></canvas>
+                <div class="pay-qr-hint">电脑端请打开手机支付宝扫一扫 · 手机端可直接点下方按钮拉起支付宝</div>
+              </div>`
+            : ''
+        }
+
+        <div class="option-stack">${actionsHtml}</div>
+        ${st.reference ? `<div class="pay-ref-line">订单编号：${st.reference}</div>` : ''}
+        <div class="modal-footnote" style="margin-top:10px;">${BILLING_CONFIG.supportHint}</div>`;
     } else if (panel === 'pk' && s.rival) {
       title = '收到好友 PK 战书';
       const r = s.rival;
@@ -637,6 +1119,11 @@ export class UIOverlay {
       });
     });
 
+    const inviteField = this.root.querySelector<HTMLInputElement>('#invite-link-field');
+    inviteField?.addEventListener('click', () => {
+      inviteField.select();
+    });
+
     const redeemInput = this.root.querySelector<HTMLInputElement>('#redeem-code-input');
     redeemInput?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
@@ -675,7 +1162,7 @@ export class UIOverlay {
     }
     if (act === 'start:solo') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.showToast('今日免费局数已用完，分享好友立领 +3 局或 ¥1.90 永久解锁 Pro！');
         this.openPanel('pass');
         return;
       }
@@ -686,7 +1173,7 @@ export class UIOverlay {
     }
     if (act === 'start:winter') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.showToast('今日免费局数已用完，分享好友立领 +3 局或 ¥1.90 永久解锁 Pro！');
         this.openPanel('pass');
         return;
       }
@@ -697,7 +1184,7 @@ export class UIOverlay {
     }
     if (act === 'start:again') {
       if (!e.monetization.consumeSoloMatch()) {
-        this.showToast('今日免费局数已用完，邀请好友立领 +3 局或解锁永久 Pro！');
+        this.showToast('今日免费局数已用完，分享好友立领 +3 局或 ¥1.90 永久解锁 Pro！');
         this.openPanel('pass');
         return;
       }
@@ -706,44 +1193,121 @@ export class UIOverlay {
       this.render();
       return;
     }
+
+    // === VIRAL SHARE UNLOCK (instant visible confirmation card + clipboard + native share) ===
     if (act === 'share:invite') {
-      const text = e.monetization.buildInviteCopyText(e.stats);
+      const inviteUrl = e.monetization.getInviteUrl();
+      const copyText = e.monetization.buildInviteCopyText(e.stats);
       const reward = e.monetization.claimShareReward();
-      this.copyText(text, reward.message);
+      this.shareFeedback = {
+        grantedMatches: reward.grantedMatches,
+        unlockedRackets: reward.unlockedRackets,
+        message: reward.message,
+        inviteUrl,
+        copyText,
+        copiedOk: false,
+      };
       this.render();
+      this.copyText(copyText, reward.message, (ok) => {
+        if (this.shareFeedback) {
+          this.shareFeedback.copiedOk = ok;
+          if (this.activePanel === 'pass') this.render();
+        }
+      });
       return;
     }
+    if (act === 'share:recopy') {
+      const copyText = this.shareFeedback?.copyText || e.monetization.buildInviteCopyText(e.stats);
+      this.copyText(copyText, '邀请文案已复制，快粘贴发给微信好友吧！', (ok) => {
+        if (this.shareFeedback) {
+          this.shareFeedback.copiedOk = ok;
+          if (this.activePanel === 'pass') this.render();
+        }
+      });
+      return;
+    }
+    if (act === 'share:native') {
+      const inviteUrl = e.monetization.getInviteUrl();
+      const copyText = e.monetization.buildInviteCopyText(e.stats);
+      if (typeof navigator.share === 'function') {
+        navigator
+          .share({ title: 'DEUCE CLUB · 决胜两分网球', text: copyText, url: inviteUrl })
+          .catch(() => {
+            this.copyText(copyText, '已复制邀请文案，可直接粘贴到微信发送！');
+          });
+      }
+      return;
+    }
+
+    // === QR SHARE POSTER PREVIEW MODAL (100% reliable on mobile, WeChat & desktop) ===
     if (act === 'share:poster') {
-      this.showToast('正在生成高清战绩分享海报…');
-      e.monetization.downloadSharePoster(s, e.stats).then((ok) => {
-        if (ok) {
-          const reward = e.monetization.claimShareReward();
-          this.showToast(
+      const returnPanel = this.activePanel;
+      this.showToast('正在生成高清二维码战绩海报…');
+      e.monetization.renderSharePoster(s, e.stats).then((poster) => {
+        if (!poster) {
+          this.showToast('海报生成失败，请改用上方分享邀请链接');
+          return;
+        }
+        const reward = e.monetization.claimShareReward();
+        this.revokePosterObjectUrl();
+        const objectUrl = poster.blob ? URL.createObjectURL(poster.blob) : null;
+        this.posterState = {
+          poster,
+          objectUrl,
+          rewardText:
             reward.grantedMatches > 0
-              ? `海报已保存！获赠 +${reward.grantedMatches} 局畅玩能量`
-              : '战绩海报已保存至本地，快发给微信好友吧！'
-          );
-          this.render();
-        } else {
-          this.showToast('海报生成失败，请改用复制邀请链接分享');
-        }
+              ? `海报已生成！获赠 +${reward.grantedMatches} 局畅玩能量${reward.unlockedRackets ? '并解锁全套球拍' : ''}`
+              : reward.unlockedRackets
+                ? '海报已生成！已永久解锁全套高阶球拍'
+                : '高清二维码战绩海报已生成，可直接保存或长按转发',
+          returnToPanel: returnPanel === 'pass' ? 'pass' : '',
+        };
+        this.activePanel = 'poster';
+        this.showToast(this.posterState.rewardText);
+        this.render();
       });
       return;
     }
-    if (act.startsWith('buy:')) {
-      const skuId = act.slice(4);
-      const sku = BILLING_CONFIG.products.find((p) => p.id === skuId);
-      if (!sku) return;
-      e.monetization.startCheckout(sku).then((res) => {
-        if (res.mode === 'redirect' && res.url) {
-          window.open(res.url, '_blank');
-          this.showToast('已打开收款页面，付款后返回输入激活码或自动核销');
-        } else if (res.message) {
-          this.showToast(res.message);
-        }
-      });
+    if (act === 'poster:copy') {
+      const copyText = e.monetization.buildInviteCopyText(e.stats);
+      this.copyText(copyText, '邀请文案已复制，发朋友圈/微信群配图使用效果最佳！');
       return;
     }
+    if (act === 'poster:native' && this.posterState?.poster.blob) {
+      const p = this.posterState.poster;
+      try {
+        const file = new File([p.blob!], p.filename, { type: 'image/png' });
+        navigator.share({ files: [file], title: 'DEUCE CLUB 战绩海报' }).catch(() => {
+          this.showToast('可点击上方按钮保存海报，或长按图片转发微信');
+        });
+      } catch {
+        this.showToast('可点击上方按钮保存海报，或长按图片转发微信');
+      }
+      return;
+    }
+
+    // === SINGLE-TIER ¥1.90 ALIPAY / OPCPAY CHECKOUT ACTIONS ===
+    if (act === 'pay:open') {
+      this.openCheckout(null, false);
+      return;
+    }
+    if (act === 'pay:start') {
+      this.submitCheckout('start');
+      return;
+    }
+    if (act === 'pay:check') {
+      this.submitCheckout('check');
+      return;
+    }
+    if (act === 'pay:unlock') {
+      this.submitCheckout('unlock');
+      return;
+    }
+    if (act === 'pay:retry' && this.checkoutState?.retryOp) {
+      this.submitCheckout(this.checkoutState.retryOp);
+      return;
+    }
+
     if (act === 'redeem:submit') {
       const input = this.root.querySelector<HTMLInputElement>('#redeem-code-input');
       const res = e.monetization.redeemActivationCode(input?.value || '');
@@ -755,10 +1319,7 @@ export class UIOverlay {
     }
     if (act === 'share:pk') {
       const url = e.getShareUrl();
-      navigator.clipboard
-        ?.writeText(url)
-        .then(() => this.showToast('已复制 PK 挑战链接，发给好友比拼同序发球！'))
-        .catch(() => this.showToast(`PK 链接：${url}`));
+      this.copyText(url, '已复制 PK 挑战链接，发给好友比拼同序发球！');
       return;
     }
     if (act === 'pk:accept') {
@@ -880,30 +1441,36 @@ export class UIOverlay {
     }
   }
 
-  private copyText(text: string, okMsg: string): void {
+  private copyText(text: string, okMsg: string, onDone?: (ok: boolean) => void): void {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard
         .writeText(text)
-        .then(() => this.showToast(okMsg))
-        .catch(() => this.fallbackCopy(text, okMsg));
+        .then(() => {
+          this.showToast(okMsg);
+          onDone?.(true);
+        })
+        .catch(() => this.fallbackCopy(text, okMsg, onDone));
     } else {
-      this.fallbackCopy(text, okMsg);
+      this.fallbackCopy(text, okMsg, onDone);
     }
   }
 
-  private fallbackCopy(text: string, okMsg: string): void {
+  private fallbackCopy(text: string, okMsg: string, onDone?: (ok: boolean) => void): void {
     try {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
-      document.execCommand('copy');
+      const copied = document.execCommand('copy');
       ta.remove();
       this.showToast(okMsg);
+      onDone?.(copied);
     } catch {
-      this.showToast(`请手动复制链接：${text}`);
+      this.showToast(okMsg);
+      onDone?.(false);
     }
   }
 }

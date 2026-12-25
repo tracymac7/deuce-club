@@ -287,6 +287,175 @@ button {
   color: #0b1815;
 }
 
+/* Inline Share Confirmation Card (instant feedback inside modal) */
+.share-success-card {
+  margin-top: 10px;
+  padding: 13px 14px;
+  border-radius: 15px;
+  background: rgba(200, 255, 46, 0.11);
+  border: 1.5px solid rgba(200, 255, 46, 0.52);
+  animation: fadeIn 0.16s ease;
+}
+
+.share-success-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--volt);
+  margin-bottom: 8px;
+}
+
+.share-link-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.share-link-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(6, 15, 14, 0.8);
+  color: #eef6f7;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+.share-mini-btn {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.share-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.share-quick-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* QR Poster Preview Modal */
+.poster-reward-banner {
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(200, 255, 46, 0.14);
+  border: 1px solid rgba(200, 255, 46, 0.48);
+  color: var(--volt);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+.poster-preview-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.poster-preview-img {
+  width: min(290px, 100%);
+  height: auto;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  display: block;
+}
+
+/* Single-tier ¥1.90 OPCPay / Alipay Checkout Dialog */
+.pay-price-banner {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, rgba(200, 255, 46, 0.13), rgba(255, 215, 102, 0.08));
+  border: 1.5px solid rgba(200, 255, 46, 0.5);
+  margin-bottom: 14px;
+}
+
+.pay-price-val {
+  font-size: 28px;
+  font-weight: 950;
+  color: var(--volt);
+  letter-spacing: -0.02em;
+}
+
+.pay-price-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.pay-status-box {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #eef6f7;
+  margin-bottom: 14px;
+}
+
+.pay-status-box.ok {
+  background: rgba(200, 255, 46, 0.12);
+  border-color: rgba(200, 255, 46, 0.45);
+  color: var(--volt);
+  font-weight: 700;
+}
+
+.pay-status-box.warn {
+  background: rgba(255, 130, 92, 0.12);
+  border-color: rgba(255, 130, 92, 0.42);
+  color: #ffb8a3;
+}
+
+.pay-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 14px;
+}
+
+.pay-qr-canvas {
+  width: 196px;
+  height: 196px;
+  border-radius: 12px;
+  background: #ffffff;
+  image-rendering: pixelated;
+}
+
+.pay-qr-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.pay-ref-line {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
 .icon-btn {
   width: 44px;
   height: 44px;
@@ -939,19 +1108,22 @@ button {
 /* Toast Notification */
 #toast-bar {
   position: fixed;
-  top: 20px;
+  top: max(18px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%) translateY(-16px);
+  max-width: calc(100vw - 32px);
   padding: 10px 18px;
-  border-radius: 999px;
-  background: rgba(11, 25, 24, 0.94);
-  border: 1px solid rgba(200, 255, 46, 0.5);
+  border-radius: 16px;
+  background: rgba(11, 25, 24, 0.96);
+  border: 1px solid rgba(200, 255, 46, 0.55);
   color: #ffffff;
   font-size: 13px;
   font-weight: 700;
+  line-height: 1.45;
+  text-align: center;
   opacity: 0;
   pointer-events: none;
-  z-index: 50;
+  z-index: 60;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 

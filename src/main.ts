@@ -1,6 +1,7 @@
 import './ui/styles.css';
 import { MatchEngine } from './engine/match';
 import { decodeChallengeCode } from './engine/multiplayer';
+import { PayClient } from './engine/pay-client';
 import { CourtRenderer } from './engine/renderer';
 import { UIOverlay } from './ui/overlay';
 
@@ -13,6 +14,7 @@ let viewportW = window.innerWidth;
 let viewportH = window.innerHeight;
 
 const renderer = new CourtRenderer();
+const payClient = new PayClient();
 let overlay: UIOverlay;
 
 const engine = new MatchEngine((ev, msg) => {
@@ -29,7 +31,7 @@ const engine = new MatchEngine((ev, msg) => {
   }
 });
 
-overlay = new UIOverlay(uiRoot, toastBar, engine);
+overlay = new UIOverlay(uiRoot, toastBar, engine, payClient);
 
 function resizeCanvas(): void {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -108,32 +110,19 @@ window.addEventListener('pagehide', () => {
   if (engine.state.duelMode) engine.closeDuel();
 });
 
-// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge, ?ref=... for Referral, ?pay=return for Alipay/opcpay)
+// Parse URL deep-links (?room=XXXX for Friend Duel, ?pk=... for Challenge, ?ref=... for Referral, ?pay=return for Alipay)
 const params = new URLSearchParams(window.location.search);
 const roomCode = params.get('room');
 const pkCode = params.get('pk');
 const refCode = params.get('ref');
 const payState = params.get('pay');
+const payReturnOrder = params.get('order');
 
 if (refCode) {
   const refMsg = engine.monetization.claimIncomingReferral(refCode);
   if (refMsg) {
     overlay.showToast(refMsg);
   }
-}
-
-if (payState === 'return') {
-  engine.monetization.verifyPaymentReturn(params.get('order'), params.get('sku')).then((msg) => {
-    if (msg) {
-      overlay.showToast(msg);
-      overlay.render();
-      const clean = new URL(window.location.href);
-      clean.searchParams.delete('pay');
-      clean.searchParams.delete('order');
-      clean.searchParams.delete('sku');
-      window.history.replaceState({}, '', clean.toString());
-    }
-  });
 }
 
 if (roomCode && /^\d{4}$/.test(roomCode)) {
@@ -148,6 +137,31 @@ if (roomCode && /^\d{4}$/.test(roomCode)) {
 }
 
 overlay.render();
+
+// Sync OPCPay backend policy + restore server-verified Pro session (or handle Alipay return callback)
+payClient.fetchConfig().then(async (policy) => {
+  if (policy.mode === 'live') {
+    try {
+      const sess = await payClient.ensureGuestSession();
+      if (sess.isPro && !engine.monetization.wallet.isPro) {
+        engine.monetization.applyServerProGrant(sess.reference || '');
+        overlay.render();
+      }
+    } catch {
+      // Ignore silent background sync errors
+    }
+
+    if (payState === 'return') {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('pay');
+      clean.searchParams.delete('order');
+      window.history.replaceState({}, '', clean.toString());
+      if (!engine.monetization.wallet.isPro) {
+        overlay.openCheckout(payReturnOrder, true);
+      }
+    }
+  }
+});
 
 // Main 60 FPS animation loop
 let lastFrameMs = performance.now();
