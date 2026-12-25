@@ -45,6 +45,10 @@ export class MatchEngine {
   private pointer: GesturePointer | null = null;
   private keys = { left: false, right: false, charge: false, chargeStart: 0 };
   private stepAudioCooldown = 0;
+  private lateHangAge = 0;
+  private lastShotTargetX: number | null = null;
+  private repeatAimCount = 0;
+  private lastIncomingAttack = false;
   private onStateEvent?: (ev: 'scene' | 'duel_ready' | 'duel_end' | 'toast', msg?: string) => void;
 
   constructor(
@@ -424,6 +428,10 @@ export class MatchEngine {
     s.charging = false;
     s.chargeLevel = 0;
     this.pointer = null;
+    this.lateHangAge = 0;
+    this.lastShotTargetX = null;
+    this.repeatAimCount = 0;
+    this.lastIncomingAttack = false;
 
     // Alternate service box side every point (deuce court -> ad court)
     const boxSign = s.pointsPlayed % 2 === 0 ? 1 : -1;
@@ -459,18 +467,21 @@ export class MatchEngine {
     s.serveIndex++;
 
     const boxSign = s.pointsPlayed % 2 === 0 ? 1 : -1;
-    const startX = -boxSign * 0.4;
-    const bounceX = boxSign * lerp(0.14, 0.78, r1);
-    const bounceZ = lerp(0.64, 0.77, r2);
-    const endX = clamp(bounceX + (bounceX - startX) * 0.35, -1.04, 1.04);
+    const startX = -boxSign * 0.36;
+    const bounceX = boxSign * lerp(0.18, s.pointsPlayed === 0 ? 0.56 : 0.76, r1);
+    const bounceZ = lerp(0.66, 0.76, r2);
+    const endX = clamp(bounceX + (bounceX - startX) * 0.3, -0.98, 0.98);
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
-    const speedKmh = Math.round(lerp(142, 186, r3 * 0.65 + s.difficulty * 0.35));
-    const duration = clamp(lerp(1.18, 0.92, s.difficulty) * (0.94 + surface.bounceSpeed * 0.06), 0.85, 1.24);
+    const speedKmh = Math.round(lerp(136, 178, r3 * 0.6 + s.difficulty * 0.4));
+    // Readable serve pacing: slightly more generous on first warmup point, brisker as difficulty climbs
+    const baseDur = lerp(1.44, 1.12, s.difficulty) + (s.tutorialActive ? 0.14 : 0);
+    const duration = clamp(baseDur * (0.94 + surface.bounceSpeed * 0.06), 1.02, 1.56);
 
     s.opponentX = startX;
     s.opponentSwingAt = s.clock;
     s.opponentServedAt = s.clock;
     s.opponentSide = 1;
+    this.lastIncomingAttack = false;
     this.audio.play('serve', s.surfaceId);
 
     this.launchIncomingBall({
@@ -581,33 +592,48 @@ export class MatchEngine {
     s.nextBounceZ = cfg.bounceZ;
     s.nextEndX = cfg.endX;
     s.phase = 'receive';
+    this.lateHangAge = 0;
+    // If player was already holding down before the ball left opponent's racket, reset charge start cleanly
+    if (this.pointer) {
+      s.chargeStartClock = s.clock;
+      s.charging = true;
+    }
+  }
+
+  /** Map screen X cleanly 1:1 onto the projected near baseline width */
+  private screenXToCourtX(x: number, viewportW: number): number {
+    const isPortrait = window.innerHeight > viewportW * 1.05;
+    const nearHalfW = Math.min(viewportW * (isPortrait ? 0.45 : 0.375), 510);
+    return clamp((x - viewportW * 0.5) / Math.max(120, nearHalfW), -COURT_LIMIT_X, COURT_LIMIT_X);
   }
 
   /** Compute shot aim & depth from drag/swipe vector */
   private computeAimPlan(dx: number, dy: number, upwardSpeed: number, viewportW: number): ShotPlan {
     const s = this.state;
     const racket = RACKETS[s.racketId] ?? RACKETS[0];
-    const latRange = Math.max(70, Math.min(210, viewportW * 0.19)) / racket.angleBonus;
-    const rawNorm = (Math.abs(dx) - 6 > 0 ? Math.abs(dx) - 6 : 0) / latRange;
-    // Soft knee near the sideline (0.90) so skilled players can paint the lines cleanly
+    // Wide enough lateral gain so normal swipes easily aim anywhere inside court, while big sweeps paint the line or go wide
+    const latRange = Math.max(105, Math.min(250, viewportW * 0.22)) / racket.angleBonus;
+    const rawNorm = Math.max(0, Math.abs(dx) - 8) / latRange;
+    // Soft knee between 0.86..1.32 makes painting the singles sideline feel rewarding instead of accidentally sailing out
     const shaped =
-      rawNorm < 0.88
+      rawNorm < 0.86
         ? rawNorm
-        : rawNorm < 1.24
-          ? 0.88 + (rawNorm - 0.88) * 0.28
-          : 0.98 + (rawNorm - 1.24) * 0.75;
-    const targetX = Math.sign(dx) * Math.min(1.24, shaped);
+        : rawNorm < 1.32
+          ? 0.86 + (rawNorm - 0.86) * 0.26
+          : 0.98 + (rawNorm - 1.32) * 0.65;
+    const targetX = Math.sign(dx) * Math.min(1.22, shaped);
 
-    const holdPower = s.charging ? 0.26 + 0.56 * clamp((s.clock - s.chargeStartClock) / 0.58) : 0.26;
-    const swipeBoost = Math.min(0.16, dy / 620) + Math.max(0, dy - 160) * 0.0012;
-    const flickPower = 0.26 + Math.min(0.55, dy * 0.0046) * clamp((upwardSpeed - 90) / 850);
-    const power = clamp(Math.max(holdPower, flickPower) + swipeBoost, 0.24, 1.04);
+    // Smooth power curve: full hold + normal swipe lands deep IN (~0.88-0.96); only extreme violent over-flick goes long!
+    const holdPower = s.charging ? 0.30 + 0.50 * clamp((s.clock - s.chargeStartClock) / 0.62) : 0.30;
+    const swipeBoost = Math.min(0.14, dy / 920) + Math.max(0, dy - 260) * 0.00095;
+    const flickPower = 0.32 + Math.min(0.46, dy * 0.0038) * clamp((upwardSpeed - 120) / 1100);
+    const power = clamp(Math.max(holdPower, flickPower) + swipeBoost, 0.28, 1.04);
 
-    // Deeper z (closer to 0 = far baseline); exceeding 0.95 risks sailing long!
-    const targetZ = 0.34 - 0.305 * Math.min(0.95, power) - Math.max(0, power - 0.95) * 1.15;
+    // Target depth z (0 = far baseline, 0.34 = short midcourt); only power > 0.985 pushes past far baseline
+    const targetZ = 0.34 - 0.315 * Math.min(0.985, power) - Math.max(0, power - 0.985) * 1.15;
     const call = judgeLineCall(targetX, targetZ, false);
     const b = s.ball;
-    const timingOffset = b ? (b.u - 0.92) * b.duration : 0;
+    const timingOffset = b ? (b.u - 0.92) * b.duration + this.lateHangAge : 0;
 
     return {
       power,
@@ -627,9 +653,10 @@ export class MatchEngine {
     if (this.pointer || s.queuedSwing) return;
 
     const foot = evaluateFootwork(s.playerX, s.nextEndX, s.racketId, s.heroId);
-    const planted = s.phase === 'receive' && foot.ready && (s.ball?.u ?? 0) > 0.38;
+    // If player is already standing comfortably in hitting range, clicking to charge/swipe won't jerk them out of position!
+    const planted = s.phase === 'receive' && foot.ready && (s.ball?.u ?? 0) > 0.28;
     if (!planted) {
-      s.playerTargetX = clamp(((x / viewportW) - 0.5) * 2.75, -COURT_LIMIT_X, COURT_LIMIT_X);
+      s.playerTargetX = this.screenXToCourtX(x, viewportW);
     }
 
     this.pointer = {
@@ -644,9 +671,9 @@ export class MatchEngine {
       swiping: false,
       planted,
     };
-    s.charging = true;
+    s.charging = s.phase === 'receive';
     s.chargeStartClock = s.clock;
-    s.chargeLevel = 0.08;
+    s.chargeLevel = s.charging ? 0.08 : 0;
   }
 
   public onPointerMove(id: number, x: number, y: number, viewportW: number, timeMs: number): void {
@@ -654,20 +681,31 @@ export class MatchEngine {
     const ptr = this.pointer;
     if (!ptr || ptr.id !== id || s.paused) return;
 
-    const dtMs = Math.max(10, timeMs - ptr.lastTime);
+    const dtMs = Math.max(8, timeMs - ptr.lastTime);
+    const stepDx = x - ptr.currX;
+    const stepDy = y - ptr.currY;
     const dyUp = ptr.startY - y;
 
     if (!ptr.swiping) {
-      if (dyUp >= 18 && s.phase === 'receive') {
+      // Transition cleanly into upward shot swipe once user lifts finger/mouse by >= 14px during receive!
+      if (dyUp >= 14 && s.phase === 'receive') {
         ptr.swiping = true;
       } else {
-        if (ptr.planted && Math.abs(x - ptr.startX) > 12) {
+        if (ptr.planted && Math.abs(x - ptr.startX) > 14) {
           ptr.planted = false;
         }
         if (!ptr.planted) {
-          ptr.startX = x;
-          ptr.startY = y;
-          s.playerTargetX = clamp(((x / viewportW) - 0.5) * 2.75, -COURT_LIMIT_X, COURT_LIMIT_X);
+          // CRITICAL: Only shift horizontal footwork & update anchor when moving predominantly sideways or downward!
+          // NEVER reset startY when moving upward, or smooth 60/120Hz human swipes get swallowed frame-by-frame!
+          const mostlyHorizontal = Math.abs(stepDx) > Math.max(1.5, Math.abs(stepDy) * 1.45);
+          const movingDown = y >= ptr.startY;
+          if (mostlyHorizontal || movingDown || s.phase !== 'receive') {
+            ptr.startX = x;
+            if (movingDown || s.phase !== 'receive') {
+              ptr.startY = y;
+            }
+            s.playerTargetX = this.screenXToCourtX(x, viewportW);
+          }
         }
       }
     }
@@ -691,15 +729,15 @@ export class MatchEngine {
 
     const dx = x - ptr.startX;
     const dy = Math.max(0, ptr.startY - y);
-    const wasSwiping = ptr.swiping || dy >= 28;
+    const wasSwiping = ptr.swiping || dy >= 20;
     const speed = ptr.upwardSpeed;
     this.pointer = null;
     s.charging = false;
     s.chargeLevel = 0;
 
-    if (!wasSwiping || dy < 28) {
+    if (!wasSwiping || dy < 20) {
       if (ptr.swiping) {
-        this.showShotToast('上滑幅度太小，再往前推一点');
+        this.showShotToast('上滑幅度稍小，再往前推一点');
       }
       s.aimPlan = null;
       return;
@@ -711,20 +749,20 @@ export class MatchEngine {
       return;
     }
 
-    // Must wait until shortly before the ball bounces (prevents spamming early swings)
-    const earlyGate = Math.max(0.32, b.bounceU - 0.14);
+    // Allow swiping cleanly right around the bounce (or slightly before bounce) without false early faults
+    const earlyGate = Math.max(0.26, b.bounceU - 0.24);
     if (b.u < earlyGate) {
       s.aimPlan = null;
       s.playerSwingAt = s.clock;
       this.audio.play('swing', s.surfaceId);
-      this.showShotToast('挥拍太早！等球弹地时再松手上滑');
+      this.showShotToast('挥拍太早！等球落向本方场地时再上滑');
       return;
     }
 
     const plan = this.computeAimPlan(dx, dy, speed, viewportW);
     s.queuedSwing = plan;
     s.aimPlan = null;
-    if (b.u >= 0.86) {
+    if (b.u >= 0.84) {
       this.executePlayerContact(plan);
     }
   }
@@ -765,29 +803,29 @@ export class MatchEngine {
       s.chargeLevel = 0;
       const b = s.ball;
       if (s.phase !== 'receive' || !b) return;
-      if (b.u < Math.max(0.32, b.bounceU - 0.14)) {
-        s.playerSwingAt = s.clock;
-        this.audio.play('swing', s.surfaceId);
-        this.showShotToast('挥拍太早！等球落地后再释放');
-        return;
-      }
-      const aimDir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-      const racket = RACKETS[s.racketId] ?? RACKETS[0];
-      const targetX = clamp(aimDir * 0.78 * racket.angleBonus, -0.96, 0.96);
-      const power = clamp(0.35 + 0.58 * clamp(held / 0.56), 0.34, 0.94);
-      const targetZ = 0.34 - 0.305 * power;
-      const plan: ShotPlan = {
-        power,
-        targetX,
-        targetZ,
-        call: judgeLineCall(targetX, targetZ, false),
-        releaseU: b.u,
-        timingOffset: (b.u - 0.92) * b.duration,
-      };
-      s.queuedSwing = plan;
-      if (b.u >= 0.86) {
-        this.executePlayerContact(plan);
-      }
+    if (b.u < Math.max(0.26, b.bounceU - 0.24)) {
+      s.playerSwingAt = s.clock;
+      this.audio.play('swing', s.surfaceId);
+      this.showShotToast('挥拍太早！等球落向本方场地再释放');
+      return;
+    }
+    const aimDir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+    const racket = RACKETS[s.racketId] ?? RACKETS[0];
+    const targetX = clamp(aimDir * 0.78 * racket.angleBonus, -0.95, 0.95);
+    const power = clamp(0.38 + 0.54 * clamp(held / 0.58), 0.36, 0.94);
+    const targetZ = 0.34 - 0.315 * power;
+    const plan: ShotPlan = {
+      power,
+      targetX,
+      targetZ,
+      call: judgeLineCall(targetX, targetZ, false),
+      releaseU: b.u,
+      timingOffset: (b.u - 0.92) * b.duration + this.lateHangAge,
+    };
+    s.queuedSwing = plan;
+    if (b.u >= 0.84) {
+      this.executePlayerContact(plan);
+    }
     }
   }
 
@@ -915,6 +953,14 @@ export class MatchEngine {
       sweetShot: res.isSweet,
       tierIndex: res.isSweet ? Math.min(4, s.combo - 1) : 0,
     };
+    // Track repetitive placement so AI punishes predictable center shots on deeper rallies
+    if (this.lastShotTargetX !== null && Math.abs(plan.targetX - this.lastShotTargetX) < 0.28) {
+      this.repeatAimCount++;
+    } else {
+      this.repeatAimCount = 0;
+    }
+    this.lastShotTargetX = plan.targetX;
+
     s.phase = 'flight';
     s.opponentTargetX = clamp(endX - Math.sign(endX - s.opponentX || 1) * 0.24, -COURT_LIMIT_X, COURT_LIMIT_X);
 
@@ -976,15 +1022,31 @@ export class MatchEngine {
       return;
     }
 
-    // Pick strategic target opposite to player's current position
-    const openSide = s.playerX > 0.15 ? -1 : s.playerX < -0.15 ? 1 : Math.random() < 0.5 ? -1 : 1;
-    const spread = lerp(0.45, 0.88, s.difficulty);
-    const bounceX = clamp(openSide * (0.2 + Math.random() * spread), -0.92, 0.92);
-    const bounceZ = lerp(0.68, 0.91, Math.random() * 0.7 + s.difficulty * 0.3);
-    const endX = clamp(bounceX + (bounceX - b.endX) * 0.26, -1.04, 1.04);
+    // Pick strategic target: gentle warmup on first 2 returns, then smart open-court attacks when player gives short/repetitive balls!
+    const isWarmup = s.rally <= 2;
+    const attackChance = isWarmup
+      ? 0
+      : clamp(0.14 + s.difficulty * 0.22 + Math.min(3, this.repeatAimCount) * 0.12 - (b.sweetShot ? 0.08 : 0), 0.08, 0.65);
+    const isAttack = Math.random() < attackChance;
+    this.lastIncomingAttack = isAttack;
+
+    const openSide = s.playerX > 0.14 ? -1 : s.playerX < -0.14 ? 1 : Math.random() < 0.5 ? -1 : 1;
+    const spread = isWarmup ? 0.44 : isAttack ? lerp(0.68, 0.90, s.difficulty) : lerp(0.48, 0.78, s.difficulty);
+    const targetSide = isWarmup ? (Math.random() < 0.68 ? -Math.sign(b.startX || 1) : openSide) : isAttack || Math.random() < 0.65 ? openSide : -openSide;
+    const bounceX = clamp(targetSide * (isWarmup ? 0.22 + Math.random() * spread : 0.30 + Math.random() * spread), -0.92, 0.92);
+    const bounceZ = lerp(0.66, isAttack ? 0.88 : 0.82, Math.random() * 0.7 + s.difficulty * 0.3);
+    const endX = clamp(bounceX + (bounceX - b.endX) * 0.22, -1.02, 1.02);
     const surface = SURFACES[s.surfaceId] ?? SURFACES[3];
-    const speedKmh = Math.round(lerp(116, 166, s.difficulty * 0.7 + Math.random() * 0.3) * cpu.powerStat);
-    const duration = clamp(lerp(1.22, 0.84, s.difficulty) * (0.94 + surface.bounceSpeed * 0.06), 0.78, 1.24);
+    const speedKmh = Math.round(
+      lerp(isWarmup ? 108 : isAttack ? 152 : 122, isWarmup ? 132 : isAttack ? 178 : 154, s.difficulty * 0.65 + Math.random() * 0.35) *
+        cpu.powerStat
+    );
+    const rawDuration = isWarmup
+      ? 1.36 - s.rally * 0.05
+      : isAttack
+        ? lerp(1.16, 0.94, s.difficulty)
+        : lerp(1.32, 1.04, s.difficulty) - Math.min(0.12, s.rally * 0.015);
+    const duration = clamp(rawDuration * (0.94 + surface.bounceSpeed * 0.06), 0.90, 1.44);
 
     this.launchIncomingBall({
       startX: b.endX,
@@ -1118,17 +1180,17 @@ export class MatchEngine {
     // Keyboard lateral steering
     if (this.keys.left || this.keys.right) {
       const dir = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-      s.playerTargetX = clamp(s.playerTargetX + dir * 2.4 * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
+      s.playerTargetX = clamp(s.playerTargetX + dir * 2.9 * dt, -COURT_LIMIT_X, COURT_LIMIT_X);
     }
 
     // Update charge gauge
     if (s.charging) {
-      s.chargeLevel = clamp((s.clock - s.chargeStartClock) / 0.58);
+      s.chargeLevel = clamp((s.clock - s.chargeStartClock) / 0.62);
     }
 
-    // Smooth player footwork physics
+    // Smooth, responsive player footwork physics
     const hero = PLAYERS[s.heroId] ?? PLAYERS[5];
-    const maxPlayerSpeed = 2.85 * hero.speedStat;
+    const maxPlayerSpeed = 3.45 * hero.speedStat;
     const dxP = s.playerTargetX - s.playerX;
     const stepP = Math.sign(dxP) * Math.min(Math.abs(dxP), maxPlayerSpeed * dt);
     s.playerVelX = stepP / dt;
@@ -1153,7 +1215,8 @@ export class MatchEngine {
     // Phase state machine
     if (s.phase === 'toss') {
       s.tossAge += dt;
-      if (s.tossAge >= 0.92) {
+      const tossDuration = s.tutorialActive ? 1.28 : 0.92;
+      if (s.tossAge >= tossDuration) {
         if (s.duelMode && s.serveByPlayer) {
           this.launchDuelAutoServe();
         } else {
@@ -1182,14 +1245,22 @@ export class MatchEngine {
       return;
     }
 
-    // Ball flight simulation
+    // Ball flight simulation (with subtle post-bounce readability slow-mo before swing!)
     const b = s.ball;
     if (!b) return;
 
     const prevU = b.u;
-    b.u += dt / b.duration;
+    const bounceSlow =
+      b.incoming && b.u >= b.bounceU && !s.queuedSwing
+        ? s.tutorialActive
+          ? 0.68
+          : 0.86
+        : 1.0;
+    b.u = Math.min(1.0, b.u + (dt * bounceSlow) / b.duration);
     const pos = sampleBallPosition(b, b.u);
-    s.trail.push({ x: pos.x, z: pos.z, h: pos.h, age: 0 });
+    if (b.u < 1.0 || this.lateHangAge === 0) {
+      s.trail.push({ x: pos.x, z: pos.z, h: pos.h, age: 0 });
+    }
 
     // Trigger bounce sound & line check
     if (!b.bounced && b.u >= b.bounceU) {
@@ -1227,8 +1298,32 @@ export class MatchEngine {
       if (b.incoming) {
         if (s.queuedSwing) {
           this.executePlayerContact(s.queuedSwing);
-        } else {
-          this.awardPoint(false, '错过回球时机');
+          return;
+        }
+        // Forgiving late-contact hang window so slightly late human releases still strike cleanly!
+        this.lateHangAge += dt;
+        const maxGrace = s.tutorialActive ? 0.28 : s.rally <= 2 ? 0.21 : this.lastIncomingAttack ? 0.135 : 0.175;
+        if (this.lateHangAge >= maxGrace) {
+          // If the player is ALREADY actively pushing upward with a valid aim plan right at the buzzer, fire a late rescue return!
+          if (this.pointer?.swiping && s.aimPlan) {
+            const rescuePlan: ShotPlan = {
+              ...s.aimPlan,
+              power: Math.min(0.76, s.aimPlan.power),
+              timingOffset: 0.22,
+            };
+            this.pointer = null;
+            this.executePlayerContact(rescuePlan);
+            return;
+          }
+          const foot = evaluateFootwork(s.playerX, b.endX, s.racketId, s.heroId);
+          const why = this.pointer?.swiping
+            ? '松手稍晚，球落地瞬间即可上滑松手'
+            : this.pointer
+              ? '按住蓄力后需要向上滑并松手才能挥拍'
+              : !foot.ready
+                ? '站位偏远，先横拖对齐底线「正」或「反」圈'
+                : '错过击球时机，球弹地时向上滑动松手';
+          this.awardPoint(false, why);
         }
       } else {
         if (s.duelMode) {

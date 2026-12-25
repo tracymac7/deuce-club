@@ -119,11 +119,12 @@ export class CourtRenderer {
     const isSunny = state.surfaceId !== 0 && !state.holiday;
 
     // Continuous serve & pre-contact timeline for far opponent
+    const tossDur = state.tutorialActive ? 1.28 : 0.92;
     const sinceOppServe = state.clock - state.opponentServedAt;
     const sinceOppSwing = state.clock - state.opponentSwingAt;
     let oppServeTime = -1;
     if (state.phase === 'toss' && !state.serveByPlayer) {
-      oppServeTime = clamp(state.tossAge / 0.92, 0, 1.0);
+      oppServeTime = clamp(state.tossAge / tossDur, 0, 1.0);
     } else if (sinceOppServe >= 0 && sinceOppServe < 0.78) {
       oppServeTime = 1.0 + sinceOppServe;
     }
@@ -177,7 +178,7 @@ export class CourtRenderer {
 
     // Also render tossed ball above server during toss phase
     if (state.phase === 'toss') {
-      const t = clamp(state.tossAge / 0.92, 0, 1);
+      const t = clamp(state.tossAge / tossDur, 0, 1);
       const tossX = state.serveByPlayer ? state.playerX : state.opponentX;
       const tossZ = state.serveByPlayer ? 0.98 : 0.02;
       const tossH = 1.15 + Math.sin(t * Math.PI) * 1.65;
@@ -194,7 +195,7 @@ export class CourtRenderer {
     const sinceHeroSwing = state.clock - state.playerSwingAt;
     let heroServeTime = -1;
     if (state.phase === 'toss' && state.serveByPlayer) {
-      heroServeTime = clamp(state.tossAge / 0.92, 0, 1.0);
+      heroServeTime = clamp(state.tossAge / tossDur, 0, 1.0);
     } else if (sinceHeroServe >= 0 && sinceHeroServe < 0.78) {
       heroServeTime = 1.0 + sinceHeroServe;
     }
@@ -1103,7 +1104,8 @@ export class CourtRenderer {
       ctx.fillStyle = 'rgba(200, 255, 46, 0.25)';
       ctx.fillRect(bx + barW * 0.45, by, barW * 0.42, barH);
 
-      const fillCol = state.chargeLevel > 0.9 ? '#ff6454' : '#c8ff2e';
+      const isOutRisk = Boolean(state.aimPlan?.call.out);
+      const fillCol = isOutRisk ? '#ff5d54' : state.chargeLevel > 0.88 ? '#ffe24c' : '#c8ff2e';
       ctx.fillStyle = fillCol;
       ctx.beginPath();
       ctx.roundRect(bx, by, barW * clamp(state.chargeLevel), barH, 4);

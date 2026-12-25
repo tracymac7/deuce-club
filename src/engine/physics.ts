@@ -111,11 +111,11 @@ export function evaluateFootwork(
   const forehandX = clamp(targetBallX - idealSpacing, -COURT_LIMIT_X, COURT_LIMIT_X);
   const backhandX = clamp(targetBallX + idealSpacing, -COURT_LIMIT_X, COURT_LIMIT_X);
 
-  const cramped = dist < 0.125;
-  const ideal = !cramped && Math.abs(dist - idealSpacing) <= 0.165 * reachScale;
-  const ready = dist >= 0.09 && dist <= 0.54 * reachScale;
-  const stretch = dist > 0.45 * reachScale && dist <= 0.66 * reachScale;
-  const tooFar = dist > 0.66 * reachScale;
+  const cramped = dist < 0.11;
+  const ideal = !cramped && Math.abs(dist - idealSpacing) <= 0.185 * reachScale;
+  const ready = dist >= 0.08 && dist <= 0.62 * reachScale;
+  const stretch = dist > 0.50 * reachScale && dist <= 0.78 * reachScale;
+  const tooFar = dist > 0.78 * reachScale;
 
   return {
     delta,
@@ -152,9 +152,9 @@ export function evaluateStroke(
   const surface = SURFACES[surfaceId] ?? SURFACES[3];
 
   const isBackhand = footwork.side < 0;
-  const timingWindow = 0.145 * racket.sweetBonus;
+  const timingWindow = 0.185 * racket.sweetBonus;
   const wellTimed = Math.abs(plan.timingOffset) <= timingWindow;
-  const isSweet = footwork.ideal && wellTimed && plan.power >= 0.46 && !plan.call.out;
+  const isSweet = footwork.ideal && wellTimed && plan.power >= 0.42 && !plan.call.out;
 
   const baseSpeed = 104 + plan.power * 72;
   const sweetBoost = isSweet ? 16 : footwork.cramped || footwork.stretch ? -14 : 0;
@@ -164,13 +164,13 @@ export function evaluateStroke(
     clamp(baseSpeed * hero.powerStat * racket.speedBonus * bhFactor * surfaceFactor + sweetBoost, 78, 224)
   );
 
-  // Net clearance heuristic (overpowering from cramped stance or way too flat risks catching net tape)
+  // Net clearance heuristic: only truly reckless full-power shots from cramped/desperate stretch catch the tape
   const apexMargin =
-    0.34 -
-    (plan.power > 0.92 ? (plan.power - 0.92) * 1.45 : 0) -
-    (footwork.cramped ? 0.14 : 0) -
-    (footwork.stretch ? 0.09 : 0) +
-    (surface.bounceHeight - 1) * 0.18;
+    0.36 -
+    (plan.power > 0.95 ? (plan.power - 0.95) * 1.5 : 0) -
+    (footwork.cramped ? 0.16 : 0) -
+    (footwork.stretch ? 0.12 : 0) +
+    (surface.bounceHeight - 1) * 0.16;
   const clearance = apexMargin;
 
   // Tactical placement label
